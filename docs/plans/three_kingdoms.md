@@ -24,7 +24,7 @@ Each area is a pull request of its own, which shows its tool and fills in its ro
 | Unit tool | hidden |
 | Terrain and Prefab tools | hidden |
 | VFX tool | hidden |
-| Tile tool | hidden |
+| Tile tool | hidden; the tile database is read and written ([three_kingdoms_tile_database.md](../formats/three_kingdoms_tile_database.md)) |
 | UI tool | shown, as the editor needs one tool: opens one of the game's seven binary layouts (versions 129, 130, 133), not yet its 611 `.twui.xml` |
 | Weather tool | hidden |
 | Audio tool | hidden |
