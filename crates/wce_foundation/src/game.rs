@@ -105,6 +105,17 @@ pub struct GameFeatures {
     /// A renderer is made for this game. Off for one whose shaders it can't load yet: the viewport says so, and only tools that edit
     /// without a scene are of use.
     pub rendering: bool,
+
+    /// Tiles can be made new: another tile, size or variation, the generator's. Off for a game whose tiles are exported on the files of
+    /// the game's tile they were extracted from.
+    pub new_tiles: bool,
+
+    /// Launch in game: the battle XML is written as this game reads it.
+    pub launch: bool,
+
+    /// The editor knows the game's pieces for what it lays by itself: shores, lakes, walls, a road's bridges and fences (`tables/<key>`)
+    /// and the built-in biomes. Off: none of these is offered or laid.
+    pub piece_tables: bool,
 }
 
 /// What Launch in game needs to know of a game (docs/re/game_command_line.md): the vanilla keys of its test battle's armies, and the
@@ -190,6 +201,9 @@ pub struct MapFacts {
     /// next one's when its share of the weight so far reaches a half: Thrones, RenderDoc V2 over Anglesey); else the heaviest input's,
     /// the earlier on a tie (Attila's `SCENE_ENVIRONMENT::accumulate`).
     pub campaign_weather_fold: bool,
+
+    /// The climate a tile is shown in until another is chosen: of the names in the game's tile databases.
+    pub tile_climate: &'static str,
 }
 
 /// A pack in the priority order.
@@ -242,6 +256,9 @@ impl GameProfile {
             lite_buildings: true,
             variation_db: true,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         launch: LaunchFacts {
@@ -271,6 +288,7 @@ impl GameProfile {
             campaign_sea_pass: true,
             campaign_camera_coupled: false,
             campaign_weather_fold: false,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -347,6 +365,9 @@ impl GameProfile {
             lite_buildings: false,
             variation_db: false,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         // Rome against the Suebi (keys of the release's factions and main_units tables).
@@ -377,6 +398,7 @@ impl GameProfile {
             campaign_sea_pass: false,
             campaign_camera_coupled: true,
             campaign_weather_fold: false,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -404,6 +426,9 @@ impl GameProfile {
             lite_buildings: true,
             variation_db: true,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         // Wessex against East Engle (keys of the release's factions and main_units tables).
@@ -434,6 +459,7 @@ impl GameProfile {
             campaign_sea_pass: true,
             campaign_camera_coupled: false,
             campaign_weather_fold: true,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -474,9 +500,12 @@ impl GameProfile {
             lite_buildings: false,
             variation_db: false,
             rendering: true,
+            new_tiles: false,
+            launch: false,
+            piece_tables: false,
         },
         // The tools that don't read this game's files yet; the change that brings a tool takes it out of the list.
-        unsupported_tools: &["unit", "weather", "terrain", "tile", "prefab", "cinematic"],
+        unsupported_tools: &["unit", "weather", "terrain", "prefab", "cinematic"],
         // Cao Cao against Yuan Shao (keys of the release's factions and main_units tables). `alliance_indices`: the executable knows
         // `battlefield_owner_alliance_index` but not `deployment_area_alliance_index`.
         launch: LaunchFacts {
@@ -510,6 +539,7 @@ impl GameProfile {
             campaign_sea_pass: true,
             campaign_camera_coupled: false,
             campaign_weather_fold: false,
+            tile_climate: "temperate",
         },
     };
 
@@ -540,6 +570,9 @@ impl GameProfile {
             lite_buildings: false,
             variation_db: false,
             rendering: false,
+            new_tiles: false,
+            launch: false,
+            piece_tables: false,
         },
         // The tools that don't read this game's files yet; the change that brings a tool takes it out of the list.
         unsupported_tools: &["unit", "vfx", "terrain", "audio", "tile", "prefab", "cinematic", "ui"],
