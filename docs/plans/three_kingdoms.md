@@ -24,7 +24,7 @@ Each area is a pull request of its own, which shows its tool and fills in its ro
 | Unit tool | hidden |
 | Terrain and Prefab tools | hidden |
 | VFX tool | hidden |
-| Tile tool | hidden; the tile database is read and written ([three_kingdoms_tile_database.md](../formats/three_kingdoms_tile_database.md)) |
+| Tile tool | hidden; the tile database ([three_kingdoms_tile_database.md](../formats/three_kingdoms_tile_database.md)) and the grass and tree lists are read and written |
 | UI tool | shown, as the editor needs one tool: opens one of the game's seven binary layouts (versions 129, 130, 133), not yet its 611 `.twui.xml` |
 | Weather tool | hidden |
 | Audio tool | hidden |
@@ -38,6 +38,6 @@ Each area is a pull request of its own, which shows its tool and fills in its ro
   Rome 2's.
 - Battle maps: `tile_map.index` version 11 (three layers of cells), `tile_list.bin` (FASTBIN0), `battle_locations_map.bin` in place of
   `locations.blm`.
-- Formats rpfm's `develop` does not read yet: BMD versions 29 to 35 and this game's layout of version 27, FXC containers version 5, the
-  asset variation database version 3, the tiles' terrain and river meshes, grass lists version 2 and tree lists version 3, XML element
-  text. The tile, drawing, terrain and weather areas wait for them.
+- Formats rpfm reads since its pull requests 383 to 387 (the commit in `Cargo.lock` has them): BMD versions 29 to 35 and this game's
+  layout of version 27, FXC containers version 5, the asset variation database version 3, the tiles' terrain and river meshes, grass
+  lists version 2 and tree lists version 3, XML element text.
