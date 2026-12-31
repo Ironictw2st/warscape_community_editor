@@ -36,6 +36,9 @@ pub enum ColumnKind {
 
     /// The name of a `vfx/<name>.xml` effect, or none.
     Vfx,
+
+    /// Text, as typed.
+    Text,
 }
 
 /// A column of the table: an attribute of `WEATHER_DEFINITION`.
@@ -168,6 +171,36 @@ pub const COLUMNS: [Column; 14] = [
     ),
 ];
 
+/// Three Kingdoms' columns: `audio` after the effects, and what its files and its reader say otherwise.
+pub const COLUMNS_3K: [Column; 15] = {
+    let mut out = [AUDIO; 15];
+    let mut i = 0;
+    while i < COLUMNS.len() {
+        out[if i < 5 { i } else { i + 1 }] = COLUMNS[i];
+        i += 1;
+    }
+
+    out[2].tip = "The game's files give 0 to light weather, 1 to storms and 2 to heavy rain and snow, gusts and thunderstorms.";
+    out[14].tip =
+        "How much the wind sways trees and grass (the vegetation shaders' wind; 0 to 1.5 in the game's files). 0: they stand still.";
+    out[14].kind = ColumnKind::Float { lo: 0.0, hi: None };
+    out
+};
+
+const AUDIO: Column = col(
+    "audio",
+    "Audio",
+    ColumnKind::Text,
+    0.0,
+    "The weather as the game's sound knows it. The game's battle definitions name Battle_Weather_..., the campaign's \
+     Campaign_Weather_... (None, Dry_Gusty, Rain_Heavy, Snow_Storm and so on).",
+);
+
+/// The columns of a file: Three Kingdoms' when a definition has `audio`, which the other games' never have.
+pub fn columns(xml: &XmlDoc) -> &'static [Column] {
+    if definitions(xml).into_iter().any(|e| xml.find_attr(e, "audio").is_some()) { &COLUMNS_3K } else { &COLUMNS }
+}
+
 /// The values of `type` the engine takes (its enum `WEATHER_TYPE_NEW`), with what each does.
 pub const TYPES: [(&str, &str); 4] = [
     ("WT_NONE", "No weather for the shaders (0)."),
@@ -175,11 +208,6 @@ pub const TYPES: [(&str, &str); 4] = [
     ("WT_SNOW", "Snow (2): drawn as none by every shader; the snow on the ground comes from the battle, the falling snow from the VFX."),
     ("WT_DUST", "Dust (3): drawn as none by every shader; no definition of the game uses it (the desert ones are WT_NONE with dust VFX)."),
 ];
-
-/// The column of an attribute.
-pub fn column(attr: &str) -> Option<&'static Column> {
-    COLUMNS.iter().find(|c| c.attr == attr)
-}
 
 /// The `WEATHER_DEFINITION` elements, in file order.
 pub fn definitions(xml: &XmlDoc) -> Vec<usize> {
@@ -280,10 +308,15 @@ pub fn rename_references(xml: &mut XmlDoc, old: &str, new: &str) -> usize {
     places.len()
 }
 
-/// The text of a new definition, every attribute the engine reads written with the values of `none` (no wind, no effect).
-pub fn new_definition_text(name: &str) -> String {
-    let mut s =
-        format!("<{ELEMENT} name='{}' type='WT_NONE' severity='0'", String::from_utf8_lossy(&encode_entities(name.as_bytes(), b'\'')));
+/// The text of a new definition for the file `xml`, every attribute the engine reads written with the values of `none` (no wind, no
+/// effect, its sound).
+pub fn new_definition_text(xml: &XmlDoc, name: &str) -> String {
+    let quoted = |s: &str| String::from_utf8_lossy(&encode_entities(s.as_bytes(), b'\'')).into_owned();
+    let mut s = format!("<{ELEMENT} name='{}' type='WT_NONE' severity='0'", quoted(name));
+    if let Some(audio) = find(xml, NONE).and_then(|e| xml.get(e, "audio")) {
+        s += &format!(" audio='{}'", quoted(&audio));
+    }
+
     for c in COLUMNS.iter().filter(|c| c.attr.starts_with("wind_")) {
         s += &format!(" {}='0'", c.attr);
     }
@@ -341,6 +374,13 @@ mod tests {
             ENV.replace("\"rain heavy\"", "\"downpour\"").replace("definition_name='rain heavy'", "definition_name='downpour'")
         );
         assert_eq!(rename_references(&mut x, "nothing", "x"), 0);
+
+        // Three Kingdoms' block.
+        let tk =
+            "<environment_file serialise_version='12'><weather serialise_version='5' definition_name='rain heavy'/></environment_file>";
+        let mut x = doc(tk);
+        assert_eq!(rename_references(&mut x, "rain heavy", "downpour"), 1);
+        assert_eq!(x.save(), tk.replace("rain heavy", "downpour").into_bytes());
     }
 
     #[test]
@@ -354,13 +394,31 @@ mod tests {
 
     #[test]
     fn new_definition_has_every_attribute() {
-        let text = new_definition_text("it's");
+        let text = new_definition_text(&doc(FILE), "it's");
         let x = doc(&text);
         let e = definitions(&x)[0];
         assert_eq!(x.get(e, "name").as_deref(), Some("it's"));
         for c in &COLUMNS {
             assert!(c.kind == ColumnKind::Vfx || x.get(e, c.attr).is_some(), "{} missing", c.attr);
         }
+    }
+
+    #[test]
+    fn three_kingdoms_definitions_have_a_sound() {
+        let tk = FILE.replace("severity='0' />", "severity='0' audio='Battle_Weather_None' />");
+        let x = doc(&tk);
+        let attrs = |x: &XmlDoc| columns(x).iter().map(|c| c.attr).collect::<Vec<_>>();
+        assert_eq!(attrs(&x)[..7], ["name", "type", "severity", "vfx1", "vfx2", "audio", "wind_size_min"]);
+        assert_eq!(attrs(&x).len(), 15);
+        assert!(!attrs(&doc(FILE)).contains(&"audio"), "not the other games' files");
+
+        // The vegetation's wind is not held to the other games' 0 to 1.
+        let sway = |x: &XmlDoc| columns(x).iter().find(|c| c.attr == "wind_vegetation_multiplier").map(|c| c.kind);
+        assert_eq!(sway(&x), Some(ColumnKind::Float { lo: 0.0, hi: None }));
+        assert_eq!(sway(&doc(FILE)), Some(ColumnKind::Float { lo: 0.0, hi: Some(1.0) }));
+
+        assert!(new_definition_text(&x, "new").contains(" audio='Battle_Weather_None' "));
+        assert!(!new_definition_text(&doc(FILE), "new").contains("audio"));
     }
 
     #[test]

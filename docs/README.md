@@ -166,13 +166,14 @@ One line per crate, by layer: what it owns, then its key files (relative to `cra
 - `wce_map_view` and `wce_launch` sit between domain and tools (map_view needs `wce_editor`; launch needs `wce_tile_editor`).
 - `wce_render` dev-depends on `wce_terrain_io` and `wce_weather` (examples only).
 - `wce_import` depends on `wce_formats`, `wce_vfs` and `wce_foundation` only; `wce_editor` depends on it.
+- `wce_unit_tool` depends on `wce_weather` for the weather pick (`variation_rules::matches`).
 - `wce_game_lists` depends on `wce_vfs` (its `db` module reads the tables and loc) and `wce_foundation` only; `wce_editor` depends on it.
 
 ## How the games work (reverse engineering) (`re/`)
 
 - [audio.md](re/audio.md) (6 KB): Sound in the game: the files and what mods can change (Attila, Rome 2; 2026-11-19 / 20)
 - [battle_ai.md](re/battle_ai.md) (18 KB): Battle AI and the map (ATTILA)
-- [battle_maps.md](re/battle_maps.md) (44 KB): Battle maps
+- [battle_maps.md](re/battle_maps.md) (49 KB): Battle maps
 - [bob.md](re/bob.md) (7 KB): BOB headless: Phase 0 spike results
 - [bob_assets.md](re/bob_assets.md) (16 KB): BOB on models, buildings, clips and textures: what it does to a CS2
 - [buildings.md](re/buildings.md) (47 KB): Buildings: pieces, animations, attachments and effects
@@ -210,6 +211,7 @@ One line per crate, by layer: what it owns, then its key files (relative to `cra
 - [campaign_borders.md](formats/campaign_borders.md) (13 KB): Campaign borders and trade routes (Attila, Rome 2)
 - [campaign_shroud.md](formats/campaign_shroud.md) (4 KB): Campaign shroud (Attila)
 - [compressed_map.md](formats/compressed_map.md) (2 KB): `.compressed_map` (Three Kingdoms)
+- [environment_three_kingdoms.md](formats/environment_three_kingdoms.md) (7 KB): Three Kingdoms' environments and weather pick
 - [fastbin_tile.md](formats/fastbin_tile.md) (5 KB): FASTBIN0 tile files
 - [image_encoders.md](formats/image_encoders.md) (3 KB): Image encoders: what reproduces the kit's bytes
 - [map_files.md](formats/map_files.md) (4 KB): Map files: the Terrain tool's model and formats
@@ -217,7 +219,9 @@ One line per crate, by layer: what it owns, then its key files (relative to `cra
 - [portrait_settings.md](formats/portrait_settings.md) (3 KB): Campaign portraits: pictures, masks, `portrait_settings.bin`
 - [rome2_tiles.md](formats/rome2_tiles.md) (14 KB): Rome 2's tiles
 - [sound_data.md](formats/sound_data.md) (4 KB): The game's other sound data
-- [three_kingdoms_tile_database.md](formats/three_kingdoms_tile_database.md) (3 KB): Three Kingdoms' tile database
+- [three_kingdoms_terrain.md](formats/three_kingdoms_terrain.md) (6 KB): Three Kingdoms' terrain mesh and height map
+- [three_kingdoms_tile_database.md](formats/three_kingdoms_tile_database.md) (4 KB): Three Kingdoms' tile database
+- [three_kingdoms_tiles.md](formats/three_kingdoms_tiles.md) (15 KB): Three Kingdoms' battle tiles
 - [tile_binary.md](formats/tile_binary.md) (15 KB): Exported (binary) tiles
 - [tile_compile.md](formats/tile_compile.md) (53 KB): Compiling a TEd project into an exported tile
 - [tile_database.md](formats/tile_database.md) (6 KB): tile_database.bin (FASTBIN0)

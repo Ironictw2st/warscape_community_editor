@@ -13,6 +13,7 @@ use wce_editor::chips::{begin_chip_popup, chip};
 use wce_editor::editor::Editor;
 use wce_editor::{gui, icons, theme};
 use wce_vfs::normalize;
+use wce_weather::variation_rules;
 
 use super::{UNIT_TOOL_ID, UnitSettings, UnitTool, file_name};
 
@@ -46,6 +47,7 @@ fn value_name(category: &str, value: &str) -> String {
         ("map", "default_map") => "any other: the main campaign, custom battles",
         ("season", "sp") => "spring",
         ("season", "su") => "summer",
+        ("season", "ha") => "harvest",
         ("season", "au") => "autumn",
         ("season", "wi") => "winter",
         ("snow_attrition", "snow_attrition_on") => "on",
@@ -112,7 +114,7 @@ impl UnitTool {
     fn files_of(&self, query: &BTreeMap<String, String>) -> Vec<String> {
         let Some(env) = &self.weather.env else { return vec![] };
         let mut out: Vec<String> = vec![];
-        for f in env.matches("environment", query).variations.iter().map(|v| v.filename()) {
+        for f in variation_rules::matches(env, "environment", query).variations.iter().map(|v| v.filename()) {
             if !out.iter().any(|o| normalize(o) == normalize(f)) {
                 out.push(f.clone());
             }

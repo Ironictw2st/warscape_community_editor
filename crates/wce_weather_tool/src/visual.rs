@@ -4,7 +4,7 @@
 //! - the saved file shown in place of the edits (compare: the check box, or C held over the viewport);
 //! - the tone curve the file gives and the brightness histogram of the frame.
 //!
-//! The edits go through the document as the Inspector's do (`XmlFileDocument::edit_setting`): undo, the Changes tab and Save see them.
+//! The edits go through the document as the Inspector's do (`XmlFileDocument::set_setting`): undo, the Changes tab and Save see them.
 
 use wce_editor::editor::Editor;
 use wce_editor::shortcuts::{Action, Scope};
@@ -15,6 +15,8 @@ use wce_formats::xml_doc::XmlDoc;
 use wce_foundation::math::Float3;
 use wce_scene::environment::{EnvironmentParams, read_environment};
 use wce_scene::render_scene::DocumentId;
+use wce_weather::environment_sections::Setting;
+use wce_weather::three_kingdoms::{self, Without};
 use wce_weather::xml_file_document::XmlFileDocument;
 
 const SUN_DRAG: &str = "weather.sun_drag";
@@ -23,15 +25,54 @@ const SUN_DRAG: &str = "weather.sun_drag";
 const WIPE_KEY: &str = "weather_wipe";
 const SPLIT_GRAB: f32 = 8.0;
 
-/// The preview switches: what each takes out of the light shown (not out of the file), and what it does.
-pub(crate) const SWITCHES: [(&str, &str); 6] = [
-    ("fog", "The battle fog (distance and height fog) taken out of the preview."),
-    ("clouds", "The cloud layers taken out of the preview (the sky and the cloud shade on the ground)."),
-    ("precipitation", "The weather definition's effects (rain, snow, dust) taken out of the preview."),
-    ("tone curve", "The Exposure section's S-curve made straight in the preview (low and high tones bias 1/3 and 2/3)."),
-    ("colour grading", "The Colour grading section made neutral in the preview (overlay, brightness, contrast, saturation 1, hue 0)."),
-    ("depth of field", "The depth of field turned off in the preview."),
+/// A preview switch: what it takes out of the light shown (not out of the file).
+pub(crate) struct Switch {
+    pub(crate) name: &'static str,
+    tip: &'static str,
+
+    /// The same for a Three Kingdoms file; `None`: it has nothing of the kind, or the viewport does not draw it.
+    three_kingdoms: Option<&'static str>,
+}
+
+pub(crate) const SWITCHES: [Switch; 6] = [
+    Switch {
+        name: "fog",
+        tip: "The battle fog (distance and height fog) taken out of the preview.",
+        three_kingdoms: Some("The battle fog (distance and height fog) taken out of the preview."),
+    },
+    Switch {
+        name: "clouds",
+        tip: "The cloud layers taken out of the preview (the sky and the cloud shade on the ground).",
+        three_kingdoms: Some("The clouds' shade on the ground taken out of the preview (the clouds in the sky are the sky's picture)."),
+    },
+    Switch {
+        name: "precipitation",
+        tip: "The weather definition's effects (rain, snow, dust) taken out of the preview.",
+        three_kingdoms: Some("The weather definition's effects (rain, snow, dust) taken out of the preview."),
+    },
+    Switch {
+        name: "tone curve",
+        tip: "The Exposure section's S-curve made straight in the preview (low and high tones bias 1/3 and 2/3).",
+        three_kingdoms: None,
+    },
+    Switch {
+        name: "colour grading",
+        tip: "The Colour grading section made neutral in the preview (overlay, brightness, contrast, saturation 1, hue 0).",
+        three_kingdoms: Some(
+            "The Colour grading section made neutral in the preview (the look-up tables, overlay, brightness, contrast, saturation 1, \
+             hue 0).",
+        ),
+    },
+    Switch { name: "depth of field", tip: "The depth of field turned off in the preview.", three_kingdoms: None },
 ];
+
+impl Switch {
+    /// What it does for a file (`None`: not offered).
+    pub(crate) fn tip_for(&self, three_kingdoms: bool) -> Option<&'static str> {
+        if three_kingdoms { self.three_kingdoms } else { Some(self.tip) }
+    }
+}
+
 const COMPARE: &str = "weather.compare";
 
 /// The Weather tool's keys (Settings > Shortcuts).
@@ -115,8 +156,8 @@ pub(crate) struct Visual {
     split_drag: bool,
     wipe_warm: bool,
 
-    /// The saved file's parameters while comparing (the document they are of).
-    baseline: Option<(DocumentId, EnvironmentParams)>,
+    /// The saved file while comparing (the document it is of).
+    baseline: Option<(DocumentId, XmlDoc)>,
 
     /// Opens or closes the Tone curve and histogram section on the next frame (`weather_tone_panel`).
     pub(crate) open_tone: Option<bool>,
@@ -137,11 +178,16 @@ fn chip_width(label: &str) -> f32 {
     gui::frame_height() + 10.0 + gui::calc_text_width(label)
 }
 
-/// The file's parameters as saved: the project's loose copy or the packs' (a file of the game), else the file on disk.
-fn saved_params(e: &Editor, x: &XmlFileDocument) -> Option<EnvironmentParams> {
+/// Whether the document is a Three Kingdoms environment.
+pub(crate) fn is_three_kingdoms(e: &Editor, doc: DocumentId) -> bool {
+    e.docs.find_as::<XmlFileDocument>(doc).is_some_and(|x| x.is_three_kingdoms())
+}
+
+/// The file as saved: the project's loose copy or the packs' (a file of the game), else the file on disk.
+fn saved_xml(e: &Editor, x: &XmlFileDocument) -> Option<XmlDoc> {
     let src = x.source();
     let bytes = if src.vfs_path.is_empty() { std::fs::read(&src.disk).ok()? } else { e.vfs()?.read(&src.vfs_path).ok()? };
-    XmlDoc::parse(bytes).ok().map(|d| read_environment(&d))
+    XmlDoc::parse(bytes).ok()
 }
 
 /// The sun's (azimuth, elevation) in degrees for a direction pointing at it (the inverse of `EnvironmentParams::to_sun`).
@@ -180,6 +226,17 @@ impl Visual {
     /// The sun and wind handles work: the file is what the viewport shows (not compared, not mixed).
     fn handles(&self) -> bool {
         !self.comparing() && !self.mixing
+    }
+
+    /// What lights the viewport by a file. The preview switches take a Three Kingdoms file's parts out of the file as it is read (they have
+    /// settings of their own there), the other games' out of what was read (`apply_switches`).
+    pub(crate) fn read(&self, xml: &XmlDoc) -> EnvironmentParams {
+        let parts = Without { fog: self.without[0], clouds: self.without[1], grading: self.without[4] };
+        if parts == Without::default() || !three_kingdoms::is_environment(xml) {
+            return read_environment(xml);
+        }
+
+        read_environment(&three_kingdoms::without(xml, parts))
     }
 
     /// Takes out of `p` what the preview switches leave out (the viewport's light only; the file is not touched).
@@ -235,10 +292,10 @@ impl Visual {
     fn saved(&mut self, e: &Editor, doc: DocumentId) -> Option<EnvironmentParams> {
         if self.baseline.as_ref().is_none_or(|(d, _)| *d != doc) {
             let x = e.docs.find_as::<XmlFileDocument>(doc)?;
-            self.baseline = saved_params(e, x).map(|p| (doc, p));
+            self.baseline = saved_xml(e, x).map(|xml| (doc, xml));
         }
 
-        self.baseline.as_ref().map(|(_, p)| p.clone())
+        self.baseline.as_ref().map(|(_, xml)| self.read(xml))
     }
 
     /// The split compare's share of the viewport's width on the saved side.
@@ -302,7 +359,9 @@ impl Visual {
     fn file_sun(e: &Editor, doc: DocumentId, shown: &EnvironmentParams) -> Option<(f32, f32, f32)> {
         let x = e.docs.find_as::<XmlFileDocument>(doc)?;
         let p = read_environment(x.xml());
-        Some((p.sun_azimuth, p.sun_elevation, shown.sun_azimuth - p.sun_azimuth))
+        let written = |setting, read| x.setting(setting).unwrap_or(read);
+        let (az, el) = (written(Setting::SunAzimuth, p.sun_azimuth), written(Setting::SunElevation, p.sun_elevation));
+        Some((az, el, shown.sun_azimuth - p.sun_azimuth))
     }
 
     /// Writes the sun (the file's degrees) as one undo entry from `from`: the entry of the frame before is taken back first.
@@ -314,9 +373,7 @@ impl Visual {
         }
 
         let (az, el) = (wrap_deg(az), tenth(el.clamp(0.0, 90.0)));
-        let r = x
-            .edit_setting("LIGHTING", "sun_direction_azimuth", 0, |f| f[0] = az)
-            .and_then(|()| x.edit_setting("LIGHTING", "sun_direction_elevation", 0, |f| f[0] = el));
+        let r = x.set_setting(Setting::SunAzimuth, az).and_then(|()| x.set_setting(Setting::SunElevation, el));
         if let Err(m) = r {
             e.status(&m, true);
             return;
@@ -476,10 +533,16 @@ impl Visual {
         let depth = ((p.x - cam.eye.x) * axis.x + (p.y - cam.eye.y) * axis.y + (p.z - cam.eye.z) * axis.z) / len;
         let depth = tenth(depth.max(0.1));
         let Some(x) = e.docs.find_as_mut::<XmlFileDocument>(doc) else { return };
-        match x.edit_setting("DEPTH_OF_FIELD", "DOF_focus", 0, |f| f[0] = depth) {
+        match x.set_setting(Setting::FocusDistance, depth) {
             Ok(()) => {
                 let p = read_environment(x.xml());
-                let note = if !p.use_dof {
+                let note = if x.is_three_kingdoms() {
+                    if three_kingdoms::blurs(x.xml()) {
+                        String::new()
+                    } else {
+                        " (nothing blurs: raise dof_kernel_size_foreground and _background in the Inspector's Depth of field)".to_owned()
+                    }
+                } else if !p.use_dof {
                     " (use_DOF is off: turn it on in the Inspector's Depth of field to see it)".to_owned()
                 } else if p.dof_blur_size > 1.0 {
                     format!(" (DOF_blur_size {} is above 1: the game's shader overshoots, with halos out of focus)", p.dof_blur_size)
@@ -517,7 +580,7 @@ impl Visual {
             x.history_mut().drop_redo();
         }
 
-        if let Err(m) = x.edit_setting("WEATHER", "wind_dir_degrees", 0, |f| f[0] = deg) {
+        if let Err(m) = x.set_setting(Setting::WindDirection, deg) {
             e.status(&m, true);
         }
     }
@@ -612,7 +675,7 @@ impl Visual {
         }
 
         let top = gui::v2(origin.x + size.x * 0.5, origin.y + 40.0);
-        let off = SWITCHES.iter().zip(self.without).filter(|(_, on)| *on).map(|((name, _), _)| *name).collect::<Vec<_>>();
+        let off = SWITCHES.iter().zip(self.without).filter(|(_, on)| *on).map(|(s, _)| s.name).collect::<Vec<_>>();
         let banner = if self.compare_key {
             Some(("THE SAVED FILE (let go of C for the edits)".to_owned(), theme::warning()))
         } else if !off.is_empty() {
@@ -644,6 +707,7 @@ impl Visual {
 
     /// The Weather scene panel's part: Compare, Pick focus, then the tone curve and the histogram (read back only while it is open).
     pub(crate) fn draw_panel(&mut self, e: &mut Editor, doc: DocumentId, shown: &EnvironmentParams) {
+        let three_kingdoms = is_three_kingdoms(e, doc);
         gui::begin_disabled(doc == 0);
         let compare = format!("{}  Compare with saved", icons::CHEVRONS_RIGHT_LEFT);
         if styled::toggle_button(
@@ -667,23 +731,28 @@ impl Visual {
             &focus,
             self.focus_armed,
             gui::button_width(&focus),
-            "Then click what should be sharp in the viewport: its distance becomes the depth of field's focus (DOF_focus). \
-             Esc cancels.",
+            &format!(
+                "Then click what should be sharp in the viewport: its distance becomes the depth of field's focus ({}). Esc cancels.",
+                if three_kingdoms { "dof_focal_depth, with the ends of the sharp band" } else { "DOF_focus" }
+            ),
         ) {
             self.focus_armed = true;
         }
 
-        gui::same_line();
-        let rings = "Fog distances";
-        if styled::toggle_chip(
-            "weather_fog_rings",
-            rings,
-            self.fog_rings,
-            chip_width(rings),
-            "Rings on the ground around the camera where the fog reaches 25, 50 and 75 %, worked out as the game's fog shader \
-             does from the Fog section. They follow the camera, as the fog does.",
-        ) {
-            self.fog_rings = !self.fog_rings;
+        // Worked out by the other games' fog only.
+        if !three_kingdoms {
+            gui::same_line();
+            let rings = "Fog distances";
+            if styled::toggle_chip(
+                "weather_fog_rings",
+                rings,
+                self.fog_rings,
+                chip_width(rings),
+                "Rings on the ground around the camera where the fog reaches 25, 50 and 75 %, worked out as the game's fog shader \
+                 does from the Fog section. They follow the camera, as the fog does.",
+            ) {
+                self.fog_rings = !self.fog_rings;
+            }
         }
 
         gui::end_disabled();
@@ -700,7 +769,9 @@ impl Visual {
 
             let r = styled::row("Preview without", "Leaves parts of the file out of the viewport's preview: the file keeps them.");
             let mut used = 0.0;
-            for (i, (name, tip)) in SWITCHES.iter().enumerate() {
+            for (i, switch) in SWITCHES.iter().enumerate() {
+                let Some(tip) = switch.tip_for(three_kingdoms) else { continue };
+                let name = switch.name;
                 let w = chip_width(name);
                 if used > 0.0 && used + w <= r.width {
                     gui::same_line();
@@ -720,7 +791,8 @@ impl Visual {
             gui::set_next_item_open(open, 0);
         }
 
-        if !gui::collapsing_header("Tone curve and histogram", 0) {
+        // Three Kingdoms' tone mapping has no curve to draw, and no black and white points.
+        if !gui::collapsing_header(if three_kingdoms { "Histogram" } else { "Tone curve and histogram" }, 0) {
             return;
         }
 
@@ -731,10 +803,13 @@ impl Visual {
             e.start_viewport_readback(&mut self.hist_readback);
         }
 
-        self.draw_curve(shown);
-        gui::same_line();
+        if !three_kingdoms {
+            self.draw_curve(shown);
+            gui::same_line();
+        }
+
         self.draw_histogram();
-        if let Some(r) = e.renderer() {
+        if !three_kingdoms && let Some(r) = e.renderer() {
             gui::text_disabled(&format!("Exposure now: black point {:.4}, white point {:.3}", r.luma_black(), r.luma_white()));
             if gui::is_item_hovered() {
                 gui::set_tooltip(

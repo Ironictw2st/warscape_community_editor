@@ -89,6 +89,11 @@ pub struct GameFeatures {
     /// projects and saved for the kit. Without it tiles are read from the packs and saved into mod packs only.
     pub kit_tiles: bool,
 
+    /// A tile has variations: folders in its folder that share its database entry, and that can be one project (Combine). Off for a game
+    /// whose every tile is one folder with an entry of its own, which can lie in another tile's folder (Three Kingdoms: `4x4_a` and
+    /// `4x4_a/forest0`).
+    pub tile_variations: bool,
+
     /// The tiles' civilians (`CivilianShelter`, `CivilianDeploymentZone`: Attila's FASTBIN civilian files).
     pub civilians: bool,
 
@@ -105,6 +110,17 @@ pub struct GameFeatures {
     /// A renderer is made for this game. Off for one whose shaders it can't load yet: the viewport says so, and only tools that edit
     /// without a scene are of use.
     pub rendering: bool,
+
+    /// Tiles can be made new: another tile, size or variation, the generator's. Off for a game whose tiles are exported on the files of
+    /// the game's tile they were extracted from.
+    pub new_tiles: bool,
+
+    /// Launch in game: the battle XML is written as this game reads it.
+    pub launch: bool,
+
+    /// The editor knows the game's pieces for what it lays by itself: shores, lakes, walls, a road's bridges and fences (`tables/<key>`)
+    /// and the built-in biomes. Off: none of these is offered or laid.
+    pub piece_tables: bool,
 }
 
 /// What Launch in game needs to know of a game (docs/re/game_command_line.md): the vanilla keys of its test battle's armies, and the
@@ -182,6 +198,10 @@ pub struct MapFacts {
     /// are terrain as the rest (Rome 2: no `ps_sea_geom` in its packs) and the far ground runs on from the land to the sea's bed unbroken.
     pub campaign_sea_pass: bool,
 
+    /// A battle map's sea tiles stand on the map's other LF, the sea's (`lf_sea_height_map`: Attila); else on the land's, as every tile
+    /// does (Three Kingdoms names it by tile, `use_alt_lf`, off on all its battle tiles: docs/formats/three_kingdoms_tile_database.md).
+    pub battle_sea_lf: bool,
+
     /// The campaign camera's tilt follows its distance (Rome 2's fn 0x107979f0, docs/re/rome2_renderer.md "Campaign camera": captures F1
     /// and E fit it); else the two are free within their limits (Attila).
     pub campaign_camera_coupled: bool,
@@ -190,6 +210,13 @@ pub struct MapFacts {
     /// next one's when its share of the weight so far reaches a half: Thrones, RenderDoc V2 over Anglesey); else the heaviest input's,
     /// the earlier on a tie (Attila's `SCENE_ENVIRONMENT::accumulate`).
     pub campaign_weather_fold: bool,
+
+    /// The campaign battle map's LF is hilly under a tile (Three Kingdoms), so a map context draws the open tile's objects on it, as its
+    /// ground; else they keep the tile's own heights (Attila's and Rome 2's are flat under a battle's tile, docs/re/battle_maps.md).
+    pub context_lifts_objects: bool,
+
+    /// The climate a tile is shown in until another is chosen: of the names in the game's tile databases.
+    pub tile_climate: &'static str,
 }
 
 /// A pack in the priority order.
@@ -237,11 +264,15 @@ impl GameProfile {
         default_environment: "weather/charlemagne/med_sp_land_day_dry.environment",
         features: GameFeatures {
             kit_tiles: true,
+            tile_variations: true,
             civilians: true,
             escalation: true,
             lite_buildings: true,
             variation_db: true,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         launch: LaunchFacts {
@@ -269,8 +300,11 @@ impl GameProfile {
             campaign_custom_albedo: "terrain/textures/campaign/default/rock_b/3_su_diffuse.dds",
             campaign_custom_y_milli: 1000,
             campaign_sea_pass: true,
+            battle_sea_lf: true,
             campaign_camera_coupled: false,
             campaign_weather_fold: false,
+            context_lifts_objects: false,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -342,11 +376,15 @@ impl GameProfile {
         default_environment: "weather/rome_med/land/day/dry/day_dry_01.environment",
         features: GameFeatures {
             kit_tiles: false,
+            tile_variations: true,
             civilians: false,
             escalation: false,
             lite_buildings: false,
             variation_db: false,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         // Rome against the Suebi (keys of the release's factions and main_units tables).
@@ -375,8 +413,11 @@ impl GameProfile {
             campaign_custom_albedo: "terrain/textures/campaign/cliff/0_su_diffuse.dds",
             campaign_custom_y_milli: 2000,
             campaign_sea_pass: false,
+            battle_sea_lf: true,
             campaign_camera_coupled: true,
             campaign_weather_fold: false,
+            context_lifts_objects: false,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -399,11 +440,15 @@ impl GameProfile {
         default_environment: "weather/vikings/at_sp_land_day_dry.environment",
         features: GameFeatures {
             kit_tiles: true,
+            tile_variations: true,
             civilians: true,
             escalation: true,
             lite_buildings: true,
             variation_db: true,
             rendering: true,
+            new_tiles: true,
+            launch: true,
+            piece_tables: true,
         },
         unsupported_tools: &[],
         // Wessex against East Engle (keys of the release's factions and main_units tables).
@@ -432,8 +477,11 @@ impl GameProfile {
             campaign_custom_albedo: "terrain/textures/campaign/default/rock_b/3_su_diffuse.dds",
             campaign_custom_y_milli: 1000,
             campaign_sea_pass: true,
+            battle_sea_lf: true,
             campaign_camera_coupled: false,
             campaign_weather_fold: true,
+            context_lifts_objects: false,
+            tile_climate: "ROME_Continental",
         },
     };
 
@@ -466,17 +514,20 @@ impl GameProfile {
         ],
         campaign_battle_map: "terrain/battles/3k_main_map",
         default_environment: "weather/blue_01.environment",
-        // `variation_db`: the packs have `warscape_asset_variation_db/`, version 3 of the format, which is not read yet.
         features: GameFeatures {
             kit_tiles: false,
+            tile_variations: false,
             civilians: false,
             escalation: false,
             lite_buildings: false,
-            variation_db: false,
+            variation_db: true,
             rendering: true,
+            new_tiles: false,
+            launch: false,
+            piece_tables: false,
         },
         // The tools that don't read this game's files yet; the change that brings a tool takes it out of the list.
-        unsupported_tools: &["unit", "weather", "terrain", "tile", "prefab", "cinematic"],
+        unsupported_tools: &["unit", "terrain", "prefab", "cinematic"],
         // Cao Cao against Yuan Shao (keys of the release's factions and main_units tables). `alliance_indices`: the executable knows
         // `battlefield_owner_alliance_index` but not `deployment_area_alliance_index`.
         launch: LaunchFacts {
@@ -508,8 +559,11 @@ impl GameProfile {
             campaign_custom_albedo: "terrain/textures/campaign/default/rock_b/3_su_diffuse.dds",
             campaign_custom_y_milli: 1000,
             campaign_sea_pass: true,
+            battle_sea_lf: false,
             campaign_camera_coupled: false,
             campaign_weather_fold: false,
+            context_lifts_objects: true,
+            tile_climate: "temperate",
         },
     };
 
@@ -535,11 +589,15 @@ impl GameProfile {
         // `variation_db`: the packs have `warscape_asset_variation_db/`, which the editor does not read yet (its version is not checked).
         features: GameFeatures {
             kit_tiles: false,
+            tile_variations: true,
             civilians: false,
             escalation: false,
             lite_buildings: false,
             variation_db: false,
             rendering: false,
+            new_tiles: false,
+            launch: false,
+            piece_tables: false,
         },
         // The tools that don't read this game's files yet; the change that brings a tool takes it out of the list.
         unsupported_tools: &["unit", "vfx", "terrain", "audio", "tile", "prefab", "cinematic", "ui"],

@@ -181,6 +181,9 @@ pub struct XmlFileDocument {
 
     /// The project's loose folder: where a file of the packs is saved, under its path in the packs.
     loose_dir: PathBuf,
+
+    /// The active game is Three Kingdoms ([`Self::for_game`]).
+    pub(crate) three_kingdoms: bool,
 }
 
 impl XmlFileDocument {
@@ -189,7 +192,14 @@ impl XmlFileDocument {
     /// The bytes are not an XML document.
     pub fn new(source: Source, bytes: Vec<u8>, loose_dir: PathBuf) -> Result<Self, String> {
         let xml = XmlDoc::parse(bytes).map_err(|error| error.to_string())?;
-        Ok(Self { core: DocumentCore::new(), history: CommandStack::new(xml), source, loose_dir })
+        Ok(Self { core: DocumentCore::new(), history: CommandStack::new(xml), source, loose_dir, three_kingdoms: false })
+    }
+
+    /// Tells whether the document's game is Three Kingdoms, whose environment files share their root's name with Warhammer III's.
+    #[must_use]
+    pub fn for_game(mut self, three_kingdoms: bool) -> Self {
+        self.three_kingdoms = three_kingdoms;
+        self
     }
 
     pub fn xml(&self) -> &XmlDoc {

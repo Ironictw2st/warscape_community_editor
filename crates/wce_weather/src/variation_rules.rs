@@ -9,7 +9,7 @@
 
 use std::io::Cursor;
 
-use rpfm_lib::files::asset_variation_db::AssetVariationDb;
+use rpfm_lib::files::asset_variation_db::{AssetVariationDb, VariationMatches, VariationQuery};
 use rpfm_lib::files::db::DB;
 use rpfm_lib::files::tile_database::TileDatabase;
 use rpfm_lib::files::{Decodeable, DecodeableExtraData};
@@ -234,6 +234,15 @@ fn check_data(out: &mut Vec<Finding>, db: &AssetVariationDb, category: &str, def
 /// files' climates and climate change phases) data values on either side that the other lacks. `AssetVariationDb::validate` covers the file's
 /// own consistency.
 pub fn check(db: &AssetVariationDb, facts: &GameFacts) -> Vec<Finding> {
+    // These are Attila's rules (traced in its engine); a version 3 database (Three Kingdoms) has no map category and its engine is untraced.
+    if *db.serialise_version() >= 3 {
+        return vec![finding(
+            Severity::Info,
+            "Version 3 database (Three Kingdoms): what its engine makes of it is not traced yet, so nothing is checked against the game."
+                .to_owned(),
+        )];
+    }
+
     let mut out = vec![];
     for engine in &ENGINE_CATEGORIES {
         let default = match engine.values {
@@ -309,4 +318,71 @@ pub fn check(db: &AssetVariationDb, facts: &GameFacts) -> Vec<Finding> {
     out.extend(facts.notes.iter().map(|n| finding(Severity::Info, n.clone())));
     out.sort_by_key(|f| f.severity);
     out
+}
+
+/// The variations of an entry a query matches. A version 3 database (Three Kingdoms) has every battle's entry in the namespace `battle`,
+/// beside those of single maps in namespaces of their own; the Tile tool picks the same way.
+pub fn matches<'a>(db: &'a AssetVariationDb, key: &str, query: &VariationQuery) -> VariationMatches<'a> {
+    match db.entry_in("battle", key) {
+        Some(_) => db.matches_in("battle", key, query),
+        None => db.matches(key, query),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rpfm_lib::files::asset_variation_db::{Variation, VariationEntry};
+
+    use super::*;
+
+    /// A database with two entries `environment`: a map's own first, then every battle's.
+    fn database(version: u16) -> AssetVariationDb {
+        let mut db = AssetVariationDb::default();
+        db.set_serialise_version(version);
+        for (category, values) in [("season", ["su", "wi"]), ("precipitation", ["dry", "snow"]), ("post_mode", ["historic", "romance"])] {
+            db.add_category(category).expect("added");
+            for value in values {
+                db.add_value(category, value).expect("added");
+            }
+        }
+
+        let bits = |values: &[&str]| values.iter().filter_map(|v| db.value_bit(v)).fold(0, |flags, bit| flags | bit);
+        let variation = |file: &str, flags| {
+            let mut v = Variation::default();
+            v.set_filename(file.to_owned()).set_flags(flags);
+            v
+        };
+        let battle = vec![variation("summer", bits(&["su", "dry"])), variation("winter", bits(&["wi", "dry", "snow"]))];
+        let mut entries = vec![];
+        for (namespace, variations) in [("battle_terrain/battles/map", vec![variation("map", 0)]), ("battle", battle)] {
+            let mut entry = VariationEntry::default();
+            entry.set_namespace(namespace.to_owned()).set_key("environment".to_owned()).set_variations(variations);
+            entries.push(entry);
+        }
+
+        db.set_entries(entries);
+        db
+    }
+
+    fn files(db: &AssetVariationDb, query: &[(&str, &str)]) -> Vec<String> {
+        let query = query.iter().map(|(c, v)| ((*c).to_owned(), (*v).to_owned())).collect();
+        matches(db, "environment", &query).variations.iter().map(|v| v.filename().clone()).collect()
+    }
+
+    #[test]
+    fn a_version_3_query_asks_the_battles_entry_and_not_a_maps() {
+        let db = database(3);
+        assert_eq!(files(&db, &[]), ["summer", "winter"]);
+        assert_eq!(files(&db, &[("season", "wi"), ("precipitation", "snow")]), ["winter"]);
+        assert_eq!(files(&db, &[("season", "su"), ("precipitation", "snow")]), Vec::<String>::new());
+        assert_eq!(matches(&db, "nothing", &VariationQuery::new()), VariationMatches::default());
+    }
+
+    #[test]
+    fn a_database_without_that_namespace_is_asked_by_key() {
+        let mut db = database(1);
+        db.entries_mut().remove(0);
+        db.entries_mut()[0].set_namespace(String::new());
+        assert_eq!(files(&db, &[("season", "su"), ("precipitation", "dry")]), ["summer"]);
+    }
 }

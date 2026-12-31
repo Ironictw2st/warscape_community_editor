@@ -826,7 +826,7 @@ impl Tool for WeatherTool {
         self.tile_was_open = e.docs.shows_scene();
         let doc = e.docs.of_tool(WEATHER_TOOL_ID).unwrap_or(0);
         self.env_doc = if lights(e, doc) { doc } else { 0 };
-        let env = find_xml(e, self.env_doc).map(|x| (x.source().vfs_path.clone(), read_environment(x.xml())));
+        let env = find_xml(e, self.env_doc).map(|x| (x.source().vfs_path.clone(), self.visual.read(x.xml())));
         let lit = env.is_some();
         let params = match env {
             Some((path, params)) => {
@@ -864,7 +864,7 @@ impl Tool for WeatherTool {
         slot.owner = if lit { self.env_doc } else { 0 };
 
         // The Mix section open: the viewport cross-fades to the other file (not while comparing with the saved file).
-        let preview = if self.visual.comparing() { None } else { self.mix.preview(e, self.env_doc) };
+        let preview = if self.visual.comparing() { None } else { self.mix.preview(e, self.env_doc, &self.visual) };
         self.visual.mixing = preview.is_some();
         if let Some((mut other, t)) = preview {
             self.visual.apply_switches(&mut other);
@@ -959,7 +959,8 @@ impl Tool for WeatherTool {
             (Source { vfs_path: String::new(), disk: PathBuf::from(path), label: "loose".to_owned() }, bytes)
         };
 
-        Ok(Box::new(XmlFileDocument::new(source, bytes, e.loose_dir())?))
+        let three_kingdoms = e.game().key == wce_vfs::GameProfile::THREE_KINGDOMS.key;
+        Ok(Box::new(XmlFileDocument::new(source, bytes, e.loose_dir())?.for_game(three_kingdoms)))
     }
 
     /// A weather file opened again and the copy's text laid over it; the weather database into the picker.

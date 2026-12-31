@@ -122,9 +122,22 @@ fn check_pack_files(vfs: &Vfs) -> Result<i32, String> {
     Ok(bad)
 }
 
-/// Every combination of the values of all categories of `names_from`, in the C++ order (the first category counts fastest).
+/// The categories a battle's query of the entry has: those some variation of it allows a value of. One that none allows a value of is not asked
+/// with (Three Kingdoms' `post_mode`: a query that names it finds no environment).
+fn asked(db: &AssetVariationDb) -> BTreeSet<String> {
+    let variations = db.entry("environment").map(|e| e.variations().as_slice()).unwrap_or_default();
+    variations
+        .iter()
+        .flat_map(|v| db.allowed_values(*v.flags()))
+        .filter(|(_, allowed)| !allowed.is_empty())
+        .map(|(cat, _)| cat.to_owned())
+        .collect()
+}
+
+/// Every combination of the values of the asked categories of `names_from`, in the C++ order (the first category counts fastest).
 fn for_each_combination(names_from: &AssetVariationDb, mut f: impl FnMut(&VariationQuery, &[usize])) {
-    let cats = names_from.categories();
+    let asked = asked(names_from);
+    let cats = names_from.categories().iter().filter(|c| asked.contains(c.name().as_str())).collect::<Vec<_>>();
     let mut idx = vec![0usize; cats.len()];
     loop {
         let q = cats.iter().zip(&idx).map(|(c, &i)| (c.name().clone(), c.values()[i].clone())).collect::<VariationQuery>();
@@ -149,7 +162,7 @@ fn for_each_combination(names_from: &AssetVariationDb, mut f: impl FnMut(&Variat
 fn candidate_lists(db: &AssetVariationDb, names_from: &AssetVariationDb) -> Vec<Vec<String>> {
     let mut all = vec![];
     for_each_combination(names_from, |q, _| {
-        all.push(db.matches("environment", q).variations.iter().map(|v| v.filename().clone()).collect())
+        all.push(variation_rules::matches(db, "environment", q).variations.iter().map(|v| v.filename().clone()).collect())
     });
     all
 }
@@ -214,7 +227,13 @@ fn check_editing(original: &AssetVariationDb) -> i32 {
         let mut expected = vec![];
         for_each_combination(original, |q, _| {
             if q.get(m.name()) != Some(&victim) {
-                expected.push(original.matches("environment", q).variations.iter().map(|v| v.filename().clone()).collect::<Vec<_>>());
+                expected.push(
+                    variation_rules::matches(original, "environment", q)
+                        .variations
+                        .iter()
+                        .map(|v| v.filename().clone())
+                        .collect::<Vec<_>>(),
+                );
             }
         });
 
@@ -249,8 +268,9 @@ fn check_clones(original: &AssetVariationDb) -> i32 {
 
                 let mut cloned = q.clone();
                 cloned.insert(m.name().clone(), "wce_clone".to_owned());
-                let files =
-                    |q: &VariationQuery| db.matches("environment", q).variations.iter().map(|v| v.filename().clone()).collect::<Vec<_>>();
+                let files = |q: &VariationQuery| {
+                    variation_rules::matches(&db, "environment", q).variations.iter().map(|v| v.filename().clone()).collect::<Vec<_>>()
+                };
                 if files(q) != files(&cloned) {
                     differ += 1;
                 }
@@ -291,7 +311,9 @@ fn check_rules(vfs: &Vfs, db: &AssetVariationDb) -> i32 {
 
     let errors = findings.iter().filter(|f| f.severity == variation_rules::Severity::Error).count();
     println!("rule gates: {errors} errors");
-    i32::from(errors != 0 || facts.climates.is_none() || facts.climate_phases.is_none())
+    // A version 3 database (Three Kingdoms) is not held against the climates and phases.
+    let unread = *db.serialise_version() < 3 && (facts.climates.is_none() || facts.climate_phases.is_none());
+    i32::from(errors != 0 || unread)
 }
 
 fn run() -> Result<i32, String> {
@@ -321,6 +343,11 @@ fn run() -> Result<i32, String> {
     rc |= check_clones(&db);
     rc |= check_rules(&vfs, &db);
 
+    let asked = asked(&db);
+    for c in db.categories().iter().filter(|c| !asked.contains(c.name().as_str())) {
+        println!("no variation allows a value of '{}': it is left out of the queries", c.name());
+    }
+
     let mut referenced = BTreeSet::new();
     let (mut missing, mut impossible) = (0, 0);
     for v in env.variations() {
@@ -331,7 +358,8 @@ fn run() -> Result<i32, String> {
         }
 
         referenced.insert(p);
-        if let Some((cat, _)) = db.allowed_values(*v.flags()).into_iter().find(|(_, allowed)| allowed.is_empty()) {
+        let none = db.allowed_values(*v.flags()).into_iter().find(|(cat, allowed)| allowed.is_empty() && asked.contains(*cat));
+        if let Some((cat, _)) = none {
             println!("NEVER matches (no {cat} allowed): {}", v.filename());
             impossible += 1;
         }
@@ -345,7 +373,7 @@ fn run() -> Result<i32, String> {
             .into_iter()
             .filter_map(|(cat, allowed)| allowed.first().map(|a| (cat.to_owned(), (*a).to_owned())))
             .collect();
-        let r = db.matches("environment", &q);
+        let r = variation_rules::matches(&db, "environment", &q);
         if !r.variations.iter().any(|&c| std::ptr::eq::<Variation>(c, v)) {
             println!("NOT found by its own conditions: {}", v.filename());
             self_bad += 1;
@@ -364,7 +392,7 @@ fn run() -> Result<i32, String> {
     // "category=value" -> (combinations, without a file)
     let mut by_value: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for_each_combination(&db, |q, _| {
-        let r = db.matches("environment", q);
+        let r = variation_rules::matches(&db, "environment", q);
         combos += 1;
         for (cat, value) in q.iter() {
             let c = by_value.entry(format!("{cat}={value}")).or_default();

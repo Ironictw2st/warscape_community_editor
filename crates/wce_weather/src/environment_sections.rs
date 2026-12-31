@@ -13,13 +13,25 @@ use std::collections::HashMap;
 use wce_editor_core::document::Document;
 use wce_editor_core::inspector::{Inspector, SketchSquare, SketchTone};
 use wce_formats::env_value::{EnvValue, NumStyle, ValueKind, format_value, parse_value};
-use wce_formats::xml_doc::{decode_entities, encode_entities};
+use wce_formats::xml_doc::{XmlDoc, decode_entities, encode_entities};
 use wce_foundation::log;
 use wce_foundation::math::Float3;
 use wce_scene::environment::{EnvironmentParams, SUN_TEXTURES, attila_sun_texture, is_component_format};
 
 use crate::environment_file_sections;
+use crate::environment_sections_3k::{BLOOM_3K, SECTION_ELEMENTS_3K, SECTIONS_3K, version_has};
+use crate::three_kingdoms;
 use crate::xml_file_document::{Op, XmlFileDocument, edit_array};
+
+/// The sections of one family of environment files, and the elements whose other attributes the Inspector lists.
+struct Schema {
+    sections: &'static [Section],
+    elements: &'static [&'static str],
+
+    /// The blocks carry `serialise_version` attributes (Three Kingdoms), which stay out of "Other attributes" and say which attributes
+    /// a block has (`version_has`).
+    versioned: bool,
+}
 
 /// How a setting is edited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,12 +66,17 @@ pub enum Kind {
 
     /// Three numbers in three attributes named `<attr><suffix>`: one row of three boxes.
     Trio([&'static str; 3]),
+
+    /// A colour in three or four attributes named `<attr><channel>` (Three Kingdoms' `<sun_colour r='' g='' b=''/>`: `attr` empty),
+    /// edited with a colour picker.
+    ColourAttrs(&'static [&'static str]),
 }
 
 /// One setting of a section.
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
-    /// The element it sits in.
+    /// The element it sits in: a name, or `parent/name` for an element of that name under a parent of that name (Three Kingdoms' colour
+    /// elements, which repeat under several blocks).
     pub elem: &'static str,
 
     /// The attribute (the common start of the three attributes of a `Trio`).
@@ -792,6 +809,7 @@ fn default_of(p: &EnvironmentParams, f: &Field, component: usize) -> EnvValue {
             Kind::ColourA | Kind::ColourElement => EnvValue { kind: ValueKind::Argb, f: vec![1.0; 4], ..Default::default() },
             Kind::Pair => EnvValue { kind: ValueKind::Variance, f: vec![0.0; 2], ..Default::default() },
             Kind::Text | Kind::Definition => EnvValue { kind: ValueKind::String, ..Default::default() },
+            Kind::ColourAttrs(_) => num(1.0),
             Kind::Number | Kind::Int | Kind::Trio(_) | Kind::Choice(_) => num(0.0),
         },
     }
@@ -801,7 +819,9 @@ fn default_of(p: &EnvironmentParams, f: &Field, component: usize) -> EnvValue {
 fn fits(kind: Kind, v: &EnvValue) -> bool {
     match kind {
         Kind::Bool => v.kind == ValueKind::Bool,
-        Kind::Number | Kind::Int | Kind::Trio(_) | Kind::Choice(_) => matches!(v.kind, ValueKind::Int | ValueKind::Float),
+        Kind::Number | Kind::Int | Kind::Trio(_) | Kind::Choice(_) | Kind::ColourAttrs(_) => {
+            matches!(v.kind, ValueKind::Int | ValueKind::Float)
+        }
         Kind::Colour => v.kind == ValueKind::Rgb,
         Kind::ColourA => v.kind == ValueKind::Argb,
         Kind::ColourElement => false,
@@ -812,6 +832,32 @@ fn fits(kind: Kind, v: &EnvValue) -> bool {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A setting edited outside the Inspector (the viewport's handles, the focus pick), by what it is: the games' files have it in different
+/// places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    SunAzimuth,
+    SunElevation,
+    WindDirection,
+    FocusDistance,
+}
+
+impl Setting {
+    /// The element and the attribute that hold it.
+    const fn place(self, three_kingdoms: bool) -> (&'static str, &'static str) {
+        match (self, three_kingdoms) {
+            (Self::SunAzimuth, false) => ("LIGHTING", "sun_direction_azimuth"),
+            (Self::SunAzimuth, true) => ("lighting", "sun_direction_azimuth"),
+            (Self::SunElevation, false) => ("LIGHTING", "sun_direction_elevation"),
+            (Self::SunElevation, true) => ("lighting", "sun_direction_elevation"),
+            (Self::WindDirection, false) => ("WEATHER", "wind_dir_degrees"),
+            (Self::WindDirection, true) => ("weather", "wind_dir_degrees"),
+            (Self::FocusDistance, false) => ("DEPTH_OF_FIELD", "DOF_focus"),
+            (Self::FocusDistance, true) => ("depth_of_field", "dof_focal_depth"),
+        }
+    }
 }
 
 /// What every row of the sections reads besides the file.
@@ -831,6 +877,9 @@ struct RowContext<'a> {
 
     /// `InspectState::attila_sun`.
     attila_sun: bool,
+
+    /// `Schema::versioned`: the viewport's defaults are not this file's.
+    versioned: bool,
 }
 
 impl RowContext<'_> {
@@ -863,16 +912,39 @@ fn cloud_rows_shown(ctx: &RowContext) -> bool {
         || CLOUD_FIELDS.iter().chain(&SPRITE_FIELDS).any(|f| ctx.has(f.label) || field_attrs(f).iter().any(|a| ctx.has(a)))
 }
 
-/// The attributes a field edits: one, or a trio's three.
-fn field_attrs(f: &Field) -> Vec<String> {
+/// The attributes a field edits: one, a trio's three, or a colour's channels.
+pub(crate) fn field_attrs(f: &Field) -> Vec<String> {
     match f.kind {
         Kind::Trio(suffixes) => suffixes.iter().map(|s| format!("{}{s}", f.attr)).collect(),
+        Kind::ColourAttrs(channels) => channels.iter().map(|c| format!("{}{c}", f.attr)).collect(),
         _ => vec![f.attr.to_owned()],
     }
 }
 
 /// The attributes of a colour element (`Kind::ColourElement`).
 const CHANNELS: [&str; 3] = ["r", "g", "b"];
+
+/// The elements at a field's `elem` (a name, or `parent/name`), in file order.
+pub(crate) fn elements_named(xml: &XmlDoc, path: &str) -> Vec<usize> {
+    let els = xml.elements();
+    let (parent, name) = match path.rsplit_once('/') {
+        Some((p, n)) => (Some(p), n),
+        None => (None, path),
+    };
+
+    els.iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == name && parent.is_none_or(|p| e.parent.is_some_and(|q| els[q].name == p)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The range a number is dragged in: a drag takes a value outside its range to the end of it at once, so one beyond the usual range (3.4e30
+/// for "everywhere" in Three Kingdoms' depth of field) has the whole one.
+fn drag_range(x: f32) -> (f32, f32) {
+    const USUAL: f32 = 1e9;
+    if x.abs() <= USUAL { (-USUAL, USUAL) } else { (f32::MIN, f32::MAX) }
+}
 
 /// The float widgets show a number the way the file writes it, not rounded to 3 decimals.
 const FLOAT_FORMAT: &str = "%.6g";
@@ -960,12 +1032,72 @@ impl XmlFileDocument {
             if present {
                 f.tip.to_owned()
             } else {
-                format!(
-                    "{}\n\nNot in this file yet: shown at the value the viewport assumes. Editing it adds @{} to <{elem_name}>.",
-                    f.tip, f.attr
-                )
+                let shown = if ctx.versioned {
+                    "0, off, white or empty (what the game takes is not known)"
+                } else {
+                    "the value the viewport assumes"
+                };
+                let attr = if f.attr.is_empty() { field_attrs(f).join(", @") } else { f.attr.to_owned() };
+                format!("{}\n\nNot in this file yet: shown at {shown}. Editing it adds @{attr} to <{elem_name}>.", f.tip)
             }
         };
+
+        if let Kind::ColourAttrs(channels) = f.kind {
+            let names = field_attrs(f);
+            let found: Vec<_> = names.iter().map(|n| self.attr_value(elem, n)).collect();
+            let present = found.iter().any(Option::is_some);
+            let mut v = [1.0f32; 4];
+            for (i, x) in found.iter().enumerate() {
+                if let Some((_, x)) = x
+                    && fits(f.kind, x)
+                {
+                    v[i] = x.f[0];
+                }
+            }
+
+            let before = v;
+            if !present {
+                ins.dim_next();
+            }
+
+            ins.hint(&hint(present, f.elem));
+            let changed = if channels.len() == 4 {
+                ins.edit_color4(field, f.label, &mut v)
+            } else {
+                let mut c = [v[0], v[1], v[2]];
+                let changed = ins.edit_color3(field, f.label, &mut c);
+                v[..3].copy_from_slice(&c);
+                changed
+            };
+
+            if changed {
+                // The channels the file has are one edit, so that the picker's drag is one undo step; those it lacks are added with it, as
+                // the colour shown has them.
+                let (mut edits, mut added) = (vec![], 0);
+                for (i, x) in found.iter().enumerate() {
+                    match x {
+                        Some((a, x)) if v[i] != before[i] => {
+                            let out = format_value(&number(v[i], x.kind == ValueKind::Int, x.style));
+                            edits.push((*a, encode_entities(out.as_bytes(), self.xml().elements()[elem].attrs[*a].quote)));
+                        }
+
+                        Some(_) => {}
+                        None => {
+                            self.write_value(elem, &names[i], None, &num(v[i]), 0);
+                            added += 1;
+                        }
+                    }
+                }
+
+                if added > 1 {
+                    self.join_last(added, &format!("Add {}", f.label));
+                }
+
+                self.set_attrs(elem, edits, gesture);
+            }
+
+            return;
+        }
 
         if let Kind::Trio(suffixes) = f.kind {
             let names = suffixes.map(|s| format!("{}{s}", f.attr));
@@ -1034,11 +1166,12 @@ impl XmlFileDocument {
             Kind::Bool => ins.edit_bool(field, f.label, &mut v.b),
             Kind::Int if was_int => ins.edit_int(field, f.label, &mut v.i, 0.2),
             // Trio and ColourElement are drawn above.
-            Kind::Number | Kind::Int | Kind::Trio(_) | Kind::ColourElement => {
+            Kind::Number | Kind::Int | Kind::Trio(_) | Kind::ColourElement | Kind::ColourAttrs(_) => {
                 let mut x = v.f.first().copied().unwrap_or(0.0);
                 ins.format_next(FLOAT_FORMAT);
                 let speed = (x.abs() * 0.005).max(0.001);
-                let changed = ins.edit_float(field, f.label, &mut x, speed, -1e9, 1e9);
+                let (lo, hi) = drag_range(x);
+                let changed = ins.edit_float(field, f.label, &mut x, speed, lo, hi);
                 if changed {
                     v = number(x, was_int, style);
                 }
@@ -1155,9 +1288,11 @@ impl XmlFileDocument {
     ///
     /// # Errors
     ///
-    /// The setting is not one of the sections', or the file has no such element.
+    /// The setting is not one of the file's sections', or the file has no such element.
     pub fn edit_setting(&mut self, elem_name: &str, attr: &str, gesture: u64, edit: impl FnOnce(&mut [f32])) -> Result<(), String> {
-        let field = SECTIONS
+        let field = self
+            .schema()
+            .sections
             .iter()
             .flat_map(|s| s.fields)
             .find(|f| f.elem == elem_name && f.attr == attr)
@@ -1180,11 +1315,71 @@ impl XmlFileDocument {
         Ok(())
     }
 
+    /// The value of a setting as the file holds it (`None`: the file lacks it).
+    pub fn setting(&self, setting: Setting) -> Option<f32> {
+        let (elem, attr) = setting.place(self.schema().versioned);
+        let (_, v) = self.attr_value(*self.elements_named(elem).first()?, attr)?;
+        v.f.first().copied()
+    }
+
+    /// `edit_setting` of a setting where the file's game has it. In a Three Kingdoms file the focus takes the ends of the sharp band along.
+    ///
+    /// # Errors
+    ///
+    /// The file has no such element.
+    pub fn set_setting(&mut self, setting: Setting, value: f32) -> Result<(), String> {
+        let versioned = self.schema().versioned;
+        let (elem, attr) = setting.place(versioned);
+        let from = self.history().position();
+        self.edit_setting(elem, attr, 0, |f| f[0] = value)?;
+        if versioned && setting == Setting::FocusDistance {
+            self.write_focus_band(elem);
+        }
+
+        let edits = self.history().position().saturating_sub(from);
+        if edits > 1 {
+            self.join_last(edits, "Set the focus");
+        }
+
+        Ok(())
+    }
+
+    /// The ends of a Three Kingdoms file's sharp band and of the full blur on either side, from the distance, the width and the falloffs as
+    /// the game's own editor works them out: the blur's shaders take these four (docs/formats/environment_three_kingdoms.md).
+    fn write_focus_band(&mut self, block: &str) {
+        const LEAST_FALLOFF: f32 = 0.001;
+        let Some(&elem) = self.elements_named(block).first() else { return };
+        let read = |attr| self.number_attr(elem, attr);
+        let (depth, half) = (read("dof_focal_depth"), read("dof_focal_width") * 0.5);
+        let (near, far) = (depth - half, depth + half);
+        let band = [
+            ("dof_focal_depth_near", near),
+            ("dof_focal_depth_far", far),
+            ("dof_focal_depth_near_max", near - read("dof_focal_falloff_near").max(LEAST_FALLOFF)),
+            ("dof_focal_depth_far_max", far + read("dof_focal_falloff_far").max(LEAST_FALLOFF)),
+        ];
+        for (attr, x) in band {
+            let (at, v) = match self.attr_value(elem, attr) {
+                Some((at, v)) => (Some(at), number(x, v.kind == ValueKind::Int, v.style)),
+                None => (None, num(x)),
+            };
+            self.write_value(elem, attr, at, &v, 0);
+        }
+    }
+
     /// Makes the file's numbers `target`'s (a mix of two files, `blend_environments`): every number, colour and pair of the sections (the
     /// cloud layers aside) whose value differs from what the file gives is written as the Inspector writes it, an attribute the element
     /// lacks added; switches, texts and the cloud layers stay the file's (the mix takes them from the nearer file, which is this one).
     /// Not undoable on its own: for a document made for the mix.
-    pub fn write_numbers_of(&mut self, target: &EnvironmentParams) {
+    ///
+    /// # Errors
+    ///
+    /// A Three Kingdoms file: `target` has not all of its numbers (`three_kingdoms::mixed` mixes those files).
+    pub fn write_numbers_of(&mut self, target: &EnvironmentParams) -> Result<(), String> {
+        if self.schema().versioned {
+            return Err("nothing was mixed: a Three Kingdoms file has other settings".to_owned());
+        }
+
         let now = wce_scene::environment::read_environment(self.xml());
         for s in SECTIONS.iter().filter(|s| !s.each_element) {
             for f in s.fields {
@@ -1192,7 +1387,8 @@ impl XmlFileDocument {
                 let names: Vec<(String, usize)> = match f.kind {
                     Kind::Trio(suffixes) => suffixes.iter().enumerate().map(|(i, x)| (format!("{}{x}", f.attr), i)).collect(),
                     Kind::Number | Kind::Int | Kind::Colour | Kind::ColourA | Kind::Pair => vec![(f.attr.to_owned(), 0)],
-                    Kind::Bool | Kind::Text | Kind::Definition | Kind::Choice(_) | Kind::ColourElement => continue,
+                    // `ColourAttrs` is Three Kingdoms' only.
+                    Kind::Bool | Kind::Text | Kind::Definition | Kind::Choice(_) | Kind::ColourElement | Kind::ColourAttrs(_) => continue,
                 };
 
                 for (name, component) in names {
@@ -1216,6 +1412,8 @@ impl XmlFileDocument {
                 }
             }
         }
+
+        Ok(())
     }
 
     /// The Inspector of an environment or lighting file: every section, then the attributes no section lists.
@@ -1241,10 +1439,18 @@ impl XmlFileDocument {
             state.filter = filter;
         }
 
+        let schema = self.schema();
         let defaults = EnvironmentParams::default();
         let needle = state.filter.trim().to_ascii_lowercase();
-        let mut ctx =
-            RowContext { defaults: &defaults, definitions, needle, title_match: false, deferred: None, attila_sun: state.attila_sun };
+        let mut ctx = RowContext {
+            defaults: &defaults,
+            definitions,
+            needle,
+            title_match: false,
+            deferred: None,
+            attila_sun: state.attila_sun,
+            versioned: schema.versioned,
+        };
         let gesture_base = (u64::from(id) << 40) ^ 0x1d;
         let components = self.is_component_format();
         if components {
@@ -1253,7 +1459,7 @@ impl XmlFileDocument {
             );
         }
 
-        for s in self.sections() {
+        for s in schema.sections {
             let element = s.fields[0].elem;
             let elems = self.elements_named(element);
             let held = |f: &Field| self.elements_named(f.elem).first().is_some_and(|&e| self.has_setting(e, f));
@@ -1263,13 +1469,19 @@ impl XmlFileDocument {
 
             let clouds = element == "CLOUD_PLANE_MESH";
             ctx.title_match = !ctx.needle.is_empty() && ctx.has(s.title);
-            let shown =
-                ctx.shows_all() || s.fields.iter().any(|f| ctx.shows(f) && (!components || held(f))) || (clouds && cloud_rows_shown(&ctx));
+            let shown = ctx.shows_all()
+                || s.fields.iter().any(|f| ctx.shows(f) && (!components || held(f)) && (!schema.versioned || self.offers(f)))
+                || (clouds && cloud_rows_shown(&ctx));
             if !shown {
                 continue;
             }
 
             if elems.is_empty() {
+                // One release file of Three Kingdoms has the block, an older one: no other misses it.
+                if element == "legacy_hdr" {
+                    continue;
+                }
+
                 if ins.open_section(s.title) {
                     self.missing_row(ins, &mut ctx, element);
                 }
@@ -1300,7 +1512,7 @@ impl XmlFileDocument {
                         continue;
                     };
 
-                    if ctx.shows(fld) {
+                    if ctx.shows(fld) && (!schema.versioned || self.takes(target, fld)) {
                         self.row(ins, &ctx, target, fld, gesture_base);
                     }
                 }
@@ -1309,7 +1521,7 @@ impl XmlFileDocument {
                     self.missing_row(ins, &mut ctx, elem);
                 }
 
-                if s.title == "Fog" && ctx.shows_all() && !components {
+                if element == "FOG" && ctx.shows_all() {
                     self.fog_curve(ins);
                 }
 
@@ -1324,7 +1536,7 @@ impl XmlFileDocument {
         }
 
         ctx.title_match = !ctx.needle.is_empty() && ctx.has("Other attributes");
-        self.inspect_other_attributes(ins, &ctx, gesture_base);
+        self.inspect_other_attributes(ins, &ctx, gesture_base, &schema);
         self.ignored_elements(ins, &mut ctx);
         self.changes(ins, &mut ctx);
         if let Some(d) = ctx.deferred.take() {
@@ -1334,7 +1546,7 @@ impl XmlFileDocument {
 
     /// One row of a field, its gesture keyed by its element and attribute (the same row while the filter or the folds change).
     fn row(&mut self, ins: &mut dyn Inspector, ctx: &RowContext, target: usize, f: &Field, gesture_base: u64) {
-        let field = format!("{}#{target}.{}", f.elem, f.attr);
+        let field = format!("{}#{target}.{}", f.elem.rsplit('/').next().unwrap_or(f.elem), f.attr);
         self.environment_row(ins, ctx, target, f, &field, gesture_base ^ gesture_key(&field));
         if ins.gesture_ended() {
             self.history_mut().break_merge();
@@ -1358,16 +1570,23 @@ impl XmlFileDocument {
     /// has that place.
     fn missing_row(&self, ins: &mut dyn Inspector, ctx: &mut RowContext, elem: &str) {
         ins.text("missing", &format!("no <{elem}>"), "this file has none");
-        let Some(&(_, parent, name)) = PLACES.iter().find(|p| p.0 == elem) else { return };
-        let parent = if parent.is_empty() { self.xml().roots().first().copied() } else { self.elements_named(parent).first().copied() };
+        let root = self.xml().roots().first().copied();
+        let (parent, raw, tip) = if ctx.versioned && elem == BLOOM_3K.0 {
+            (root, BLOOM_3K.1.to_owned(), format!("Adds <{elem}> to the file, with the values most of the game's files have."))
+        } else {
+            let Some(&(_, parent, name)) = PLACES.iter().find(|p| p.0 == elem) else { return };
+            let parent = if parent.is_empty() { root } else { self.elements_named(parent).first().copied() };
+            let raw = format!("<{elem} name='{name}' />");
+            let tip = format!(
+                "Adds {raw} to the file. Its settings then show at the values the viewport assumes, and editing one writes it into the \
+                 element."
+            );
+            (parent, raw, tip)
+        };
 
         let Some(parent) = parent else { return };
-        let tip = format!(
-            "Adds <{elem} name='{name}' /> to the file. Its settings then show at the values the viewport assumes, and editing one writes \
-             it into the element."
-        );
         if ins.row_buttons(&[(&format!("add.{elem}"), glyph::PLUS, &tip, true)], "") == Some(0) {
-            ctx.deferred = Some(Deferred::Add { parent, raw: format!("<{elem} name='{name}' />"), label: format!("Add <{elem}>") });
+            ctx.deferred = Some(Deferred::Add { parent, raw, label: format!("Add <{elem}>") });
         }
     }
 
@@ -1797,14 +2016,20 @@ impl XmlFileDocument {
         ins.plot("fog_curve", "fog by distance", &[([0.75, 0.82, 1.0, 1.0], values)], &format!("{end:.0} m"));
     }
 
-    /// True for an `<environment_file>` or a `<lighting_file>`, Warhammer III's format.
+    /// True for an `<environment_file>` or a `<lighting_file>` in Warhammer III's format. Three Kingdoms' files have the same root: a
+    /// document of that game (`for_game`) is not one.
     pub fn is_component_format(&self) -> bool {
-        is_component_format(self.xml())
+        !self.three_kingdoms && is_component_format(self.xml())
+    }
+
+    /// True for a Three Kingdoms environment: an `<environment_file>` of a document of that game.
+    pub fn is_three_kingdoms(&self) -> bool {
+        self.three_kingdoms && three_kingdoms::is_environment(self.xml())
     }
 
     /// The sections of the file's format.
     fn sections(&self) -> &'static [Section] {
-        if self.is_component_format() { environment_file_sections::SECTIONS } else { SECTIONS }
+        self.schema().sections
     }
 
     /// True when `elem` holds a setting: one of its attributes, or its colour element.
@@ -1841,28 +2066,54 @@ impl XmlFileDocument {
         }
     }
 
-    /// The elements of a name, in file order.
-    fn elements_named(&self, name: &str) -> Vec<usize> {
-        self.xml().elements().iter().enumerate().filter(|(_, e)| e.name == name).map(|(i, _)| i).collect()
+    /// Whether a setting of a versioned block is the block's: the element has it, or its version does (one of another version is not
+    /// offered, as an edit would add it).
+    fn takes(&self, elem: usize, f: &Field) -> bool {
+        let version = self.xml().get(elem, "serialise_version").and_then(|v| v.trim().parse().ok());
+        version_has(f.elem, f.attr, version) || self.xml().find_attr(elem, f.attr).is_some()
+    }
+
+    /// Whether a versioned file's Inspector has a row for a setting: its block takes it, or is missing (which the row says).
+    fn offers(&self, f: &Field) -> bool {
+        self.elements_named(f.elem).first().is_none_or(|&elem| self.takes(elem, f))
+    }
+
+    /// The sections that fit the file: Three Kingdoms', Warhammer III's, else Attila's (Rome 2 and Thrones share them).
+    fn schema(&self) -> Schema {
+        if self.is_three_kingdoms() {
+            Schema { sections: SECTIONS_3K, elements: &SECTION_ELEMENTS_3K, versioned: true }
+        } else if self.is_component_format() {
+            // Its "Other attributes" are not limited to `elements`.
+            Schema { sections: environment_file_sections::SECTIONS, elements: &[], versioned: false }
+        } else {
+            Schema { sections: SECTIONS, elements: &SECTION_ELEMENTS, versioned: false }
+        }
+    }
+
+    /// The elements at a field's `elem` (a name, or `parent/name`), in file order.
+    fn elements_named(&self, path: &str) -> Vec<usize> {
+        elements_named(self.xml(), path)
     }
 
     /// The attributes of the section elements that no section lists, edited as they are written.
-    fn inspect_other_attributes(&mut self, ins: &mut dyn Inspector, ctx: &RowContext, gesture_base: u64) {
+    fn inspect_other_attributes(&mut self, ins: &mut dyn Inspector, ctx: &RowContext, gesture_base: u64, schema: &Schema) {
         let components = self.is_component_format();
-        let sections = self.sections();
         let listed = |elem: &str, attr: &str| {
-            sections.iter().flat_map(|s| s.fields).any(|f| {
-                f.elem == elem
-                    && match f.kind {
-                        Kind::Trio(suffixes) => suffixes.iter().any(|s| attr == format!("{}{s}", f.attr)),
-                        _ => f.attr == attr,
-                    }
-            })
+            attr == "name"
+                || (schema.versioned && attr == "serialise_version")
+                || schema.sections.iter().flat_map(|s| s.fields).any(|f| {
+                    f.elem.rsplit('/').next() == Some(elem)
+                        && match f.kind {
+                            Kind::Trio(suffixes) => suffixes.iter().any(|s| attr == format!("{}{s}", f.attr)),
+                            Kind::ColourAttrs(channels) => channels.iter().any(|c| attr == format!("{}{c}", f.attr)),
+                            _ => f.attr == attr,
+                        }
+                })
         };
 
         let mut rows = vec![];
         for (e, el) in self.xml().elements().iter().enumerate() {
-            let shown = if components { !self.is_material_override(e) } else { SECTION_ELEMENTS.contains(&el.name.as_str()) };
+            let shown = if components { !self.is_material_override(e) } else { schema.elements.contains(&el.name.as_str()) };
             if !shown {
                 continue;
             }
@@ -1892,6 +2143,8 @@ impl XmlFileDocument {
             return;
         }
 
+        let unlisted =
+            if schema.versioned { "Not in any of the game's files." } else { "Not one of the settings the game reads for an effect." };
         for (e, elem, attr, label) in rows {
             let Some((_, mut v)) = self.attr_value(e, &attr) else { continue };
             let field = format!("other.{elem}#{e}.{attr}");
@@ -1899,10 +2152,7 @@ impl XmlFileDocument {
             if components {
                 ins.hint(&format!("{label}: what the game does with it is not known."));
             } else {
-                let note = IGNORED
-                    .iter()
-                    .find(|(el, at, _)| *el == elem && *at == attr)
-                    .map_or("Not one of the settings the game reads for an effect.", |i| i.2);
+                let note = IGNORED.iter().find(|(el, at, _)| *el == elem && *at == attr).map_or(unlisted, |i| i.2);
                 ins.hint(note);
             }
 
@@ -1945,7 +2195,7 @@ impl XmlFileDocument {
 }
 
 /// A number written back: a whole number stays an integer when the file wrote it as one.
-fn number(x: f32, was_int: bool, style: NumStyle) -> EnvValue {
+pub(crate) fn number(x: f32, was_int: bool, style: NumStyle) -> EnvValue {
     if was_int && x == x.round() && x.abs() < 1e15 {
         EnvValue { kind: ValueKind::Int, i: x as i64, f: vec![x], ..Default::default() }
     } else {

@@ -270,10 +270,15 @@ pub fn register(c: &mut CommandRegistry<Editor>) {
                 Some((last, rest)) if last == "on" || last == "off" => (rest.join(" "), last == "on"),
                 _ => return fail("usage: weather_without <part> on|off"),
             };
-            let Some(i) = crate::visual::SWITCHES.iter().position(|(n, _)| *n == name) else {
+            let Some(i) = crate::visual::SWITCHES.iter().position(|s| s.name == name) else {
                 return fail(format!("no preview switch '{name}'"));
             };
-            with_weather(e, |t, _| {
+            with_weather(e, |t, e| {
+                let three_kingdoms = crate::visual::is_three_kingdoms(e, t.env_doc);
+                if on && crate::visual::SWITCHES[i].tip_for(three_kingdoms).is_none() {
+                    return fail(format!("a Three Kingdoms file has no preview switch '{name}'"));
+                }
+
                 t.visual.without[i] = on;
                 ok("")
             })
@@ -292,6 +297,10 @@ pub fn register(c: &mut CommandRegistry<Editor>) {
                 _ => return fail("usage: weather_fog_rings [on|off]"),
             };
             with_scene(e, |t, e| {
+                if crate::visual::is_three_kingdoms(e, t.env_doc) {
+                    return fail("the distances are worked out for the other games' fog, not for Three Kingdoms'");
+                }
+
                 if let Some(on) = on {
                     t.visual.fog_rings = on;
                     return ok("");
@@ -696,8 +705,8 @@ fn register_definitions(c: &mut CommandRegistry<Editor>) {
         |e, a| {
             let Some(name) = a.first().cloned() else { return fail("usage: weather_definitions_delete <name>") };
             with_definition(e, &name, |p, e, elem| {
-                let users = crate::definitions_panel::users_now(e, &name).files.len();
-                p.delete(elem).map_or_else(fail, |m| ok(format!("{m} {users} file(s) name it.")))
+                let users = crate::definitions_panel::users_now(e, &name);
+                p.delete(elem).map_or_else(fail, |m| ok(format!("{m} {} file(s) name it.", users.files.len())))
             })
         },
     );
@@ -718,7 +727,7 @@ fn register_definitions(c: &mut CommandRegistry<Editor>) {
     c.add(
         "weather_definitions_users",
         "weather_definitions_users <name>",
-        "the environment and lighting files that name a definition: their count, then the files",
+        "the files that name a definition (Three Kingdoms' campaign lighting too): their count, then the files",
         |e, a| {
             let Some(name) = a.first() else { return fail("usage: weather_definitions_users <name>") };
             let users = crate::definitions_panel::users_now(e, name);

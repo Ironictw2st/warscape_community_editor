@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use wce_editor_core::document::Document;
 use wce_editor_core::inspector::{InspectTarget, Inspector};
-use wce_weather::environment_sections::InspectState;
+use wce_weather::environment_sections::{InspectState, Setting};
 use wce_weather::xml_file_document::{Source, XmlFileDocument};
 
 const FILE: &str = "<SCENE name='Scene'>\n\
@@ -31,6 +31,9 @@ struct Script {
 
     /// (field suffix, value) the next pass reports as edited.
     set_float: Vec<(&'static str, f32)>,
+
+    /// (field suffix, by how much) the next pass drags a number, kept in the widget's range as the widget does.
+    drag: Vec<(&'static str, f32)>,
     set_trio: Vec<(&'static str, [f32; 3])>,
     set_colour: Vec<(&'static str, [f32; 3])>,
     toggle: Vec<&'static str>,
@@ -87,8 +90,14 @@ impl Inspector for Script {
         self.texts.push((field.to_owned(), value.to_owned()));
     }
 
-    fn edit_float(&mut self, field: &str, _: &str, v: &mut f32, _: f32, _: f32, _: f32) -> bool {
+    fn edit_float(&mut self, field: &str, _: &str, v: &mut f32, _: f32, lo: f32, hi: f32) -> bool {
         self.row(field);
+        if let Some((_, by)) = self.drag.iter().find(|(s, _)| field.ends_with(s)) {
+            *v = (*v + by).clamp(lo, hi);
+            self.ended = true;
+            return true;
+        }
+
         let hit = self.set_float.iter().find(|(s, _)| field.ends_with(s)).map(|(_, x)| *x);
         self.ended = hit.is_some();
         match hit {
@@ -358,16 +367,16 @@ fn a_mix_writes_the_numbers_of_the_blend() {
 
     // Mixed with itself, or at its own end: the file as it was, byte for byte.
     let mut same = document();
-    same.write_numbers_of(&blend_environments(&pa, &pa, 0.3));
+    same.write_numbers_of(&blend_environments(&pa, &pa, 0.3)).expect("mixed");
     assert_eq!(saved(&same), FILE);
     let mut end = document();
-    end.write_numbers_of(&blend_environments(&pa, &pb, 0.0));
+    end.write_numbers_of(&blend_environments(&pa, &pb, 0.0)).expect("mixed");
     assert_eq!(saved(&end), FILE);
 
     // Part way, from the nearer file: its numbers are the mix's, its switches its own; a whole number stays whole where it lands whole.
     let mix = blend_environments(&pa, &pb, 0.4);
     let mut m = document();
-    m.write_numbers_of(&mix);
+    m.write_numbers_of(&mix).expect("mixed");
     let got = read_environment(m.xml());
     assert!((got.sun_elevation - mix.sun_elevation).abs() < 1e-4, "{} {}", got.sun_elevation, mix.sun_elevation);
     assert!((got.sun_colour.z - mix.sun_colour.z).abs() < 1e-4);
@@ -744,6 +753,216 @@ fn an_environment_file_has_no_attila_settings() {
     let lighting = COMPONENTS.replace("environment_file", "lighting_file").into_bytes();
     assert!(XmlFileDocument::new(Source::default(), lighting, PathBuf::new()).unwrap().is_component_format());
     assert!(d.edit_setting("LIGHTING", "sun_direction_azimuth", 0, |f| f[0] = 1.0).is_err());
-    d.write_numbers_of(&Default::default());
+    d.write_numbers_of(&Default::default()).expect("nothing to write is not refused");
     assert_eq!(saved(&d), COMPONENTS);
+}
+
+/// A Three Kingdoms environment (`environment_file` version 12): lowercase versioned blocks, colours as `r g b` child elements, the same
+/// colour element names under both cloud layers.
+const FILE_3K: &str = "<environment_file serialise_version='12' environment_prefab='prefabs\\3k_sky_blue_1.bmd' post_processes='' time_of_day='12.000000'>\r\n\
+\t<lighting serialise_version='7' sun_colour_scale='80000.000000' sun_direction_azimuth='90.000000' mystery='1.000000'>\r\n\
+\t\t<sun_colour r='1.000000' g='0.972549' b='0.894118'/>\r\n\
+\t\t<component_common serialise_version='1' accumulate='true'/>\r\n\
+\t</lighting>\r\n\
+\t<legacy_fog serialise_version='2' fog_distance_start='0.000000'>\r\n\
+\t\t<volume_fog_colour r='0.486275' g='0.545098' b='0.631373' a='1.000000'/>\r\n\
+\t</legacy_fog>\r\n\
+\t<near_cloud_plane_mesh serialise_version='2' cloudset='CLOUDSET_3'>\r\n\
+\t\t<sun_transmitted_colour r='0.737255' g='0.737255' b='0.737255'/>\r\n\
+\t</near_cloud_plane_mesh>\r\n\
+\t<far_cloud_plane_mesh serialise_version='2' cloudset='CLOUDSET_3'>\r\n\
+\t\t<sun_transmitted_colour r='1.000000' g='1.000000' b='1.000000'/>\r\n\
+\t</far_cloud_plane_mesh>\r\n\
+</environment_file>\r\n";
+
+fn document_3k() -> XmlFileDocument {
+    XmlFileDocument::new(Source::default(), FILE_3K.as_bytes().to_vec(), PathBuf::new()).expect("parses").for_game(true)
+}
+
+#[test]
+fn three_kingdoms_files_get_their_own_sections() {
+    let mut d = document_3k();
+    let mut s = Script::default();
+    d.inspect_environment(&mut s);
+    for title in ["Environment", "Sun", "Legacy fog", "Near clouds", "Far clouds", "Other attributes"] {
+        assert!(s.sections.iter().any(|t| t == title), "no section {title}: {:?}", s.sections);
+    }
+
+    // Attila's sections are not offered for a 3K file.
+    assert!(!s.sections.iter().any(|t| t == "Exposure and tone mapping"), "{:?}", s.sections);
+
+    // The colour children are rows of their blocks; an attribute no section lists is under Other attributes, serialise_version is not.
+    assert!(s.rows.iter().any(|r| r.starts_with("sun_colour#")), "{:?}", s.rows);
+    assert!(s.rows.iter().any(|r| r.starts_with("volume_fog_colour#")), "{:?}", s.rows);
+    assert!(s.rows.iter().any(|r| r.ends_with(".mystery")), "{:?}", s.rows);
+    assert!(!s.rows.iter().any(|r| r.starts_with("other.") && r.ends_with(".serialise_version")), "{:?}", s.rows);
+    assert_eq!(saved(&d), FILE_3K, "inspecting changes nothing");
+}
+
+#[test]
+fn three_kingdoms_colour_edits_change_only_the_edited_channel_of_the_right_layer() {
+    let mut d = document_3k();
+    let far = d.xml().elements().iter().position(|e| e.name == "far_cloud_plane_mesh").unwrap();
+    let far_colour = d.xml().elements()[far].children[0];
+    let mut s =
+        Script { set_colour: vec![(&*format!("sun_transmitted_colour#{far_colour}.").leak(), [0.5, 1.0, 1.0])], ..Default::default() };
+    d.inspect_environment(&mut s);
+    let out = saved(&d);
+    let changed = FILE_3K.replacen("<sun_transmitted_colour r='1.000000'", "<sun_transmitted_colour r='0.5'", 1);
+    assert_eq!(out.len() - out.replace("r='0.5", "").len(), "r='0.5".len(), "one channel written: {out}");
+    assert!(out.contains("<sun_transmitted_colour r='0.737255'"), "the near layer is untouched: {out}");
+    assert_eq!(out.replace("r='0.500000'", "r='0.5'"), changed, "only the far layer's red changed");
+
+    // The edited colour's row has a revert button, and the filter finds the row by its name.
+    let revert = format!("sun_transmitted_colour#{far_colour}..revert").leak();
+    let mut state = InspectState { filter: "transmitted".to_owned(), ..Default::default() };
+    let mut s = Script { press: vec![revert], ..Default::default() };
+    pass(&mut d, &mut state, &mut s);
+    assert!(s.rows.iter().any(|r| r.starts_with("sun_transmitted_colour#")), "{:?}", s.rows);
+    assert!(!s.rows.iter().any(|r| r.starts_with("volume_fog_colour#")), "{:?}", s.rows);
+    assert_eq!(saved(&d), FILE_3K);
+
+    while d.history_mut().undo() {}
+    assert_eq!(saved(&d), FILE_3K);
+}
+
+#[test]
+fn three_kingdoms_colours_are_one_undo_step_and_added_whole() {
+    let mut d = document_3k();
+    let mut state = InspectState { filter: "sun_colour".to_owned(), ..Default::default() };
+    let mut s = Script { set_colour: vec![(".", [0.25; 3])], ..Default::default() };
+    pass(&mut d, &mut state, &mut s);
+    let channels = |d: &XmlFileDocument, name: &str| {
+        let colour = d.xml().elements().iter().position(|e| e.name == name).expect("the colour");
+        ["r", "g", "b"].map(|c| d.xml().get(colour, c).and_then(|v| v.parse::<f32>().ok()))
+    };
+    assert_eq!(channels(&d, "sun_colour"), [Some(0.25); 3], "{}", saved(&d));
+    assert!(d.history_mut().undo());
+    assert_eq!(saved(&d), FILE_3K, "one step");
+
+    // A colour element without channels gets all of them, at what the row shows.
+    let text = "<environment_file serialise_version='12'>\r\n\t<fog serialise_version='6'>\r\n\t\t<colour/>\r\n\t</fog>\r\n</environment_file>\r\n";
+    let mut d = XmlFileDocument::new(Source::default(), text.as_bytes().to_vec(), PathBuf::new()).expect("parses").for_game(true);
+    let mut s = Script { set_colour: vec![(".", [0.5, 1.0, 1.0])], ..Default::default() };
+    d.inspect_environment(&mut s);
+    assert_eq!(channels(&d, "colour"), [Some(0.5), Some(1.0), Some(1.0)], "{}", saved(&d));
+    assert!(d.history_mut().undo());
+    assert_eq!(saved(&d), text, "one step");
+}
+
+#[test]
+fn three_kingdoms_blocks_offer_only_the_attributes_of_their_version() {
+    let file = |tone: &str, fog: &str| {
+        let text = format!(
+            "<environment_file serialise_version='12'>\r\n\t<lighting serialise_version='7'/>\r\n\t<tone_mapping {tone}/>\r\n\t<fog {fog}/>\r\n\t<sun_mesh sun_scale='1'/>\r\n</environment_file>\r\n"
+        );
+        XmlFileDocument::new(Source::default(), text.into_bytes(), PathBuf::new()).expect("parses").for_game(true)
+    };
+    let rows = |d: &mut XmlFileDocument| {
+        let mut s = Script::default();
+        d.inspect_environment(&mut s);
+        s
+    };
+    let has = |s: &Script, attr: &str| s.rows.iter().any(|r| r.ends_with(attr));
+
+    // Version 4 of the tone mapping has no switch, version 3 of the fog none of the later settings.
+    let mut d = file("serialise_version='4' burn='1'", "serialise_version='3' density='0.1'");
+    let s = rows(&mut d);
+    assert!(!s.rows.iter().any(|r| r.starts_with("tone_mapping#") && r.ends_with(".enabled")), "{:?}", s.rows);
+    assert!(has(&s, ".auto_exposure") && has(&s, ".density") && has(&s, ".noise"), "{:?}", s.rows);
+    assert!(!has(&s, ".shadow_strength") && !has(&s, ".blur_offset"), "{:?}", s.rows);
+
+    // A setting the version has and the file lacks says what it is shown at; a block without a version is offered none of the versioned ones.
+    let hint = s.hints.iter().find(|h| h.contains("@auto_exposure")).expect("offered");
+    assert!(hint.contains("what the game takes is not known") && !hint.contains("viewport"), "{hint}");
+    assert!(has(&s, ".sun_flare") && !has(&s, ".sun_brightness_factor"), "{:?}", s.rows);
+
+    // The other way round; an attribute the file has all the same is shown.
+    let mut d = file("serialise_version='1' burn='1' sensitivity='2'", "serialise_version='6' density='0.1'");
+    let s = rows(&mut d);
+    assert!(s.rows.iter().any(|r| r.starts_with("tone_mapping#") && r.ends_with(".enabled")), "{:?}", s.rows);
+    assert!(has(&s, ".sensitivity") && !has(&s, ".auto_exposure"), "{:?}", s.rows);
+    assert!(has(&s, ".shadow_strength") && has(&s, ".blur_offset"), "{:?}", s.rows);
+
+    // A filter that finds only settings of another version shows no section for them.
+    let mut d = file("serialise_version='4' burn='1'", "serialise_version='3' density='0.1'");
+    let mut state = InspectState { filter: "blur_strength".to_owned(), ..Default::default() };
+    let mut s = Script::default();
+    pass(&mut d, &mut state, &mut s);
+    assert!(!s.sections.iter().any(|t| t == "Fog"), "{:?}", s.sections);
+}
+
+/// Three Kingdoms writes "everything in focus" as 3.4e30, beyond the range numbers are dragged in: a drag starts from there.
+#[test]
+fn a_drag_of_a_huge_number_moves_it_instead_of_cutting_it() {
+    let text = "<environment_file serialise_version='12'>\r\n\t<depth_of_field serialise_version='3' dof_focal_depth='5' \
+                dof_focal_width='3402823346297367662189621542912'/>\r\n</environment_file>\r\n";
+    let mut d = XmlFileDocument::new(Source::default(), text.as_bytes().to_vec(), PathBuf::new()).expect("parses").for_game(true);
+    let mut s = Script { drag: vec![(".dof_focal_width", -1e29), (".dof_focal_depth", -1e10)], ..Default::default() };
+    d.inspect_environment(&mut s);
+    let block = d.xml().elements().iter().position(|e| e.name == "depth_of_field").expect("the block");
+    let width = d.xml().get(block, "dof_focal_width").expect("kept").parse::<f32>().expect("a number");
+    assert!((width / 3.302_823e30 - 1.0).abs() < 1e-5, "{width}");
+    assert_eq!(d.xml().get(block, "dof_focal_depth").expect("kept").parse::<f32>(), Ok(-1e9), "a usual number keeps the usual range");
+}
+
+/// The edits made outside the Inspector (the sun's handle, the wind's arrow, the focus pick) find a Three Kingdoms file's settings; the focus
+/// takes the ends of the sharp band along, as one step.
+#[test]
+fn edits_from_outside_the_inspector_write_a_three_kingdoms_file() {
+    let text = "<environment_file serialise_version='12'>\r\n\
+                \t<lighting serialise_version='7' sun_direction_azimuth='90.000000' sun_direction_elevation='30.000000'/>\r\n\
+                \t<weather serialise_version='5' wind_dir_degrees='262.799988' definition_name='dry gusty'/>\r\n\
+                \t<depth_of_field serialise_version='3' dof_focal_depth='0.000000' dof_focal_width='4.000000' \
+                dof_focal_falloff_near='0.000000' dof_focal_falloff_far='2.000000' dof_focal_depth_near='0.000000' \
+                dof_focal_depth_far='0.000000' dof_focal_depth_near_max='-0.001000' dof_focal_depth_far_max='0.001000'/>\r\n\
+                </environment_file>\r\n";
+    let mut d = XmlFileDocument::new(Source::default(), text.as_bytes().to_vec(), PathBuf::new()).expect("parses").for_game(true);
+    assert_eq!(d.setting(Setting::SunAzimuth), Some(90.0));
+    assert_eq!(d.setting(Setting::WindDirection), Some(262.8));
+
+    for (setting, value, was, now) in [
+        (Setting::SunAzimuth, 12.5, "azimuth='90.000000'", "azimuth='12.500000'"),
+        (Setting::SunElevation, 45.0, "elevation='30.000000'", "elevation='45.000000'"),
+        // Six decimals none of which is a trailing zero read as trailing zeros stripped, so a whole number is written without any.
+        (Setting::WindDirection, 7.0, "degrees='262.799988'", "degrees='7'"),
+    ] {
+        d.set_setting(setting, value).expect("written");
+        assert_eq!(saved(&d), text.replace(was, now));
+        assert!(d.history_mut().undo());
+        assert_eq!(saved(&d), text);
+    }
+
+    d.set_setting(Setting::FocusDistance, 12.0).expect("written");
+    let focused = text
+        .replace("dof_focal_depth='0.000000'", "dof_focal_depth='12.000000'")
+        .replace("depth_near='0.000000'", "depth_near='10.000000'")
+        .replace("depth_far='0.000000'", "depth_far='14.000000'")
+        .replace("near_max='-0.001000'", "near_max='9.999000'")
+        .replace("far_max='0.001000'", "far_max='16.000000'");
+    assert_eq!(saved(&d), focused);
+    assert!(d.history_mut().undo());
+    assert_eq!(saved(&d), text, "one step");
+
+    // The mix of the other games' files does not know these settings.
+    let target = wce_scene::environment::EnvironmentParams { sun_azimuth: 12.0, ..Default::default() };
+    assert!(d.write_numbers_of(&target).is_err());
+    assert_eq!(saved(&d), text);
+}
+
+/// A file without `bloom` gets it as the other files write it; the block only an old file has is not missed.
+#[test]
+fn a_missing_bloom_is_added_as_the_game_writes_it() {
+    let text = "<environment_file serialise_version='12'>\r\n\t<tone_mapping serialise_version='4' burn='1'/>\r\n</environment_file>\r\n";
+    let mut d = XmlFileDocument::new(Source::default(), text.as_bytes().to_vec(), PathBuf::new()).expect("parses").for_game(true);
+    let mut s = Script { press: vec!["add.bloom"], ..Default::default() };
+    d.inspect_environment(&mut s);
+    assert!(!s.sections.iter().any(|t| t == "Legacy HDR"), "{:?}", s.sections);
+    let out = saved(&d);
+    assert!(out.contains("<bloom serialise_version='1' bloom_threshold='3.000000' bloom_strength='0.100000'>"), "{out}");
+    let mut s = Script::default();
+    d.inspect_environment(&mut s);
+    assert!(s.rows.iter().any(|r| r.ends_with(".bloom_strength")), "{:?}", s.rows);
+    assert!(d.history_mut().undo());
+    assert_eq!(saved(&d), text);
 }
