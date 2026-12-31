@@ -4,7 +4,9 @@
 pub mod definitions;
 mod environment_file_sections;
 pub mod environment_sections;
+pub mod environment_sections_3k;
 pub mod sample_map;
 pub mod sample_map_document;
+pub mod three_kingdoms;
 pub mod variation_rules;
 pub mod xml_file_document;

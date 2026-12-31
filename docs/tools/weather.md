@@ -86,13 +86,14 @@ own Save (into the project), Undo, Redo and Reload. Its unsaved edits play live 
 the quit prompt lists them (`Tool::unsaved_work`) and autosave copies them (`Tool::autosave_work` returns every piece of a tool's work;
 the panel's kind is `weather_definitions`, as the file's copies were when it was a document). Type is a combo of the engine's
 `WT_NONE`, `WT_RAIN`, `WT_SNOW`, `WT_DUST`; VFX 1 and 2 are searchable combos of the `vfx/` effects (red: in no pack); numbers drag
-within the engine's range, a missing attribute dim at the engine's default and added when edited. Add, Duplicate, Move up / down and
+within the engine's range, a missing attribute dim at the engine's default and added when edited. Three Kingdoms' file has a column
+more, Audio (`definitions::columns`). Add, Duplicate, Move up / down and
 Delete are undoable. **Rename** (double-click the name, or right-click) opens a dialog that first looks for every `.environment`,
-`.lighting` and (Warhammer III) `.environment_group` naming the definition (`WEATHER@definition_name`,
-`WEATHER_DEFINITION_REF@definition_name`, exact; on a thread; a file open in a document is judged by its unsaved text). With none it is
-an undoable edit; with some, confirming saves the definitions file and writes each file into the project with only those attribute
-values changed (one refresh of the mounted files, `Editor::loose_changed_all`), or edits it in its document when it is open (unsaved).
-Not undoable: renaming back reverses it.
+`.lighting` and `.environment_group` (Warhammer III's, and Three Kingdoms' campaign lighting) naming the definition (`WEATHER@definition_name`,
+`WEATHER_DEFINITION_REF@definition_name`, Three Kingdoms' `weather@definition_name`, exact; on a thread; a file open in a document is
+judged by its unsaved text). With none it is an undoable edit; with some, confirming saves the definitions file and
+writes each file into the project with only those attribute values changed (one refresh of the mounted files,
+`Editor::loose_changed_all`), or edits it in its document when it is open (unsaved). Not undoable: renaming back reverses it.
 **Delete** warns with the files that use the definition. `none`, which the game takes when an environment names none, can be neither
 renamed nor deleted. The Inspector's `definition_name` (Wind and snow) is a combo of the panel's definitions; a name that is not one
 stays, offered last, with why (undefined, another case, or defined by the file itself in the old layout of `weather/lt_rome/`).
@@ -102,7 +103,7 @@ Commands: `weather_definitions [show|hide]`, `weather_definitions_set|unset|add|
 **Visual editing** (`visual.rs`, an `.environment` / `.lighting` file open): the **sun** is a disc in the sky of the viewport where the
 game draws it; dragging it puts the sun under the cursor, and **Ctrl+L** held over the viewport turns it with the mouse's motion
 (sideways the azimuth, up and down the elevation, 0 to 90; Unreal's shortcut). The angles are the file's (a tile's battle frame turn
-taken off), to a tenth of a degree, and one drag is one undo entry (`XmlFileDocument::edit_setting`, `join_last`). The **Weather
+taken off), to a tenth of a degree, and one drag is one undo entry (`XmlFileDocument::set_setting`, `join_last`). The **Weather
 scene** panel has *Compare with saved* (also **C** held over the viewport, `weather_compare on|off`: the file as saved, the project's
 loose copy or the packs', lights the scene instead of the edits, with a banner; exposure adapts across the flip as in the game), *Pick
 focus* (`weather_pick_focus`: the next click sets DOF_focus to the view depth of the surface under it; ASSUMPTION: the shaders compare
@@ -137,5 +138,10 @@ first shown, one per frame. A **reference screenshot** (`reference.rs`, `weather
 spot* (`weather_reference_compare x y`) gives the screenshot's colour and the render's at a click, and how they differ in brightness
 and warmth (a guide: the files' colours are lit and tone-mapped, so a picked colour is not written into the file; the two must be
 framed alike). The keys are in Settings > Shortcuts (Weather). The ideas not done yet: [plans/weather.md](../plans/weather.md), Open 3.
+
+**A Three Kingdoms file** has the same handles and Mix, written to its own elements
+([formats/environment_three_kingdoms.md](../formats/environment_three_kingdoms.md), "Edits outside the Inspector"). It does without
+what is worked out from the other games' settings: the Fog distances, the fog's curve in the Inspector, the tone curve with its black
+and white points (the histogram stays), and two of the preview's switches (tone curve, depth of field).
 
 The render regression is the `wce` captures (`scripts/shots.sh`); `scripts/weather_check.sh` is the tool's scripted gate.

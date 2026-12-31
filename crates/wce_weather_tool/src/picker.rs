@@ -14,7 +14,7 @@ use wce_editor::editor::Editor;
 use wce_editor::file_dialogs::{answer, ask_file};
 use wce_editor::{gui, icons, styled, theme};
 use wce_vfs::{Vfs, normalize};
-use wce_weather::variation_rules::GameFacts;
+use wce_weather::variation_rules::{self, GameFacts};
 
 use crate::variation_editor::{VariationEditState, blocks_saving, category_label, category_tip, draw_variation_editor, variation};
 
@@ -35,6 +35,15 @@ pub fn no_database(game: &wce_vfs::GameProfile) -> String {
          (weather/<climate>/<season>/<land|sea>/<day|night>/<precipitation>/), as the Tile tool's Weather section does.",
         game.display_name
     )
+}
+
+/// Why a version 3 database is shown but not edited: the editor lists its entries by key alone and checks them by Attila's rules.
+const VERSION_3: &str = "This is a version 3 database (Three Kingdoms). The editor reads it for the battle conditions in the Weather files \
+                         panel; editing, converting and saving it are not supported yet.";
+
+/// True for a database the editor reads and does not write (`VERSION_3`).
+fn read_only(db: &AssetVariationDb) -> bool {
+    *db.serialise_version() >= 3
 }
 
 /// Undo steps kept.
@@ -58,7 +67,7 @@ pub struct Candidates {
 }
 
 fn candidates_of(db: &AssetVariationDb, query: &VariationQuery) -> Candidates {
-    let m = db.matches("environment", query);
+    let m = variation_rules::matches(db, "environment", query);
     Candidates {
         candidates: m
             .variations
@@ -307,8 +316,12 @@ impl WeatherPicker {
         }
     }
 
-    /// Why the working copy must not be written, unless "save anyway" is ticked.
+    /// Why the working copy must not be written (its problems: unless "save anyway" is ticked).
     fn refuse_saving(&self, db: &AssetVariationDb) -> Option<String> {
+        if read_only(db) {
+            return Some(VERSION_3.to_owned());
+        }
+
         (blocks_saving(db, &self.facts) && !self.save_anyway).then(|| {
             "Not saved: the game would lose weather with this database (see the problems in the Edit tab). Tick \"Save anyway\" \
                  to write it regardless."
@@ -490,6 +503,7 @@ impl WeatherPicker {
     /// Converts a database file to the other format (by the extensions), without touching the working copy.
     fn convert(&mut self, from: &Path, to: &Path) {
         let converted = read_db(from).and_then(|db| match self.refuse_saving(&db) {
+            Some(why) if read_only(&db) => Err(why),
             Some(_) => Err(format!("{} has problems for the game; open it to see them, or tick \"Save anyway\"", from.display())),
             None => write_db(&db, to),
         });
@@ -737,6 +751,12 @@ impl WeatherPicker {
 
         let vfs = e.vfs().cloned();
         if let Some(db) = self.db.as_mut() {
+            if read_only(db) {
+                gui::text_wrapped(VERSION_3);
+                gui::end();
+                return;
+            }
+
             let before = db.clone();
             if draw_variation_editor(db, &mut self.edit, vfs.as_deref(), &self.facts) {
                 self.undo.push(before);
@@ -811,17 +831,24 @@ impl WeatherPicker {
             return;
         }
 
+        // Three Kingdoms' has one entry for every battle and one for each map with weather of its own.
         let mut found = 0;
-        if let Some(env) = db.entry("environment") {
+        for env in db.entries().iter().filter(|entry| entry.key() == "environment") {
             for v in env.variations() {
                 if normalize(v.filename()) != environment {
                     continue;
                 }
 
                 found += 1;
-                gui::text_disabled(&format!("Picked when (variation {found}):"));
+                let on = match env.namespace().as_str() {
+                    "" | "battle" => String::new(),
+                    map => format!(" on {map}"),
+                };
+                gui::text_disabled(&format!("Picked{on} when (variation {found}):"));
                 for (cat, allowed) in db.allowed_values(*v.flags()) {
-                    let s = if allowed.is_empty() {
+                    let s = if allowed.is_empty() && read_only(db) {
+                        "none listed".to_owned()
+                    } else if allowed.is_empty() {
                         "(nothing - never matches)".to_owned()
                     } else if db.category(cat).is_some_and(|m| allowed.len() == m.values().len()) {
                         "any".to_owned()

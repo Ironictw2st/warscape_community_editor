@@ -345,7 +345,7 @@ fn run() -> Result<i32, String> {
             .into_iter()
             .filter_map(|(cat, allowed)| allowed.first().map(|a| (cat.to_owned(), (*a).to_owned())))
             .collect();
-        let r = db.matches("environment", &q);
+        let r = variation_rules::matches(&db, "environment", &q);
         if !r.variations.iter().any(|&c| std::ptr::eq::<Variation>(c, v)) {
             println!("NOT found by its own conditions: {}", v.filename());
             self_bad += 1;
@@ -364,7 +364,7 @@ fn run() -> Result<i32, String> {
     // "category=value" -> (combinations, without a file)
     let mut by_value: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for_each_combination(&db, |q, _| {
-        let r = db.matches("environment", q);
+        let r = variation_rules::matches(&db, "environment", q);
         combos += 1;
         for (cat, value) in q.iter() {
             let c = by_value.entry(format!("{cat}={value}")).or_default();

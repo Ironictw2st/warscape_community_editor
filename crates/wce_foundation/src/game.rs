@@ -514,21 +514,20 @@ impl GameProfile {
         ],
         campaign_battle_map: "terrain/battles/3k_main_map",
         default_environment: "weather/blue_01.environment",
-        // `variation_db`: the Weather tool does not work on this game's database (version 3) yet; the Tile tool lights its tiles by it.
         features: GameFeatures {
             kit_tiles: false,
             tile_variations: false,
             civilians: false,
             escalation: false,
             lite_buildings: false,
-            variation_db: false,
+            variation_db: true,
             rendering: true,
             new_tiles: false,
             launch: false,
             piece_tables: false,
         },
         // The tools that don't read this game's files yet; the change that brings a tool takes it out of the list.
-        unsupported_tools: &["unit", "weather", "terrain", "prefab", "cinematic"],
+        unsupported_tools: &["unit", "terrain", "prefab", "cinematic"],
         // Cao Cao against Yuan Shao (keys of the release's factions and main_units tables). `alliance_indices`: the executable knows
         // `battlefield_owner_alliance_index` but not `deployment_area_alliance_index`.
         launch: LaunchFacts {

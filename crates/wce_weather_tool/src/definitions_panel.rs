@@ -15,7 +15,7 @@ use wce_editor_core::document::{Document, SaveTarget};
 use wce_formats::env_value::parse_value;
 use wce_formats::xml_doc::{XmlDoc, encode_entities};
 use wce_vfs::{Vfs, normalize};
-use wce_weather::definitions::{self as defs, COLUMNS, Column, ColumnKind, TYPES};
+use wce_weather::definitions::{self as defs, Column, ColumnKind, TYPES};
 use wce_weather::xml_file_document::{Op, Source, XmlFileDocument};
 
 /// The panel's window title.
@@ -38,8 +38,8 @@ pub struct Users {
     pub unreadable: Vec<String>,
 }
 
-/// The environment and lighting files that name `name` (`WEATHER@definition_name`, `WEATHER_DEFINITION_REF@definition_name`), as the
-/// mounted files have them (the project's copies first).
+/// The environment and lighting files that name `name` (`definitions::references`), as the mounted files have them (the project's copies
+/// first).
 pub fn files_naming(vfs: &Vfs, name: &str) -> Users {
     let needles = [name.as_bytes().to_vec(), encode_entities(name.as_bytes(), b'\''), encode_entities(name.as_bytes(), b'"')];
     let has = |bytes: &[u8]| needles.iter().any(|n| !n.is_empty() && bytes.windows(n.len()).any(|w| w == n.as_slice()));
@@ -414,7 +414,7 @@ impl DefinitionsPanel {
         let d = self.doc.as_mut().ok_or("the weather definitions are not loaded")?;
         let group = defs::group(d.xml()).ok_or("the file has no WEATHER_DEFINITION_GROUP")?;
         let name = defs::free_name(d.xml(), "new definition");
-        let elem = d.add_child_text(group, defs::new_definition_text(&name).as_bytes(), &format!("Add definition '{name}'"))?;
+        let elem = d.add_child_text(group, defs::new_definition_text(d.xml(), &name).as_bytes(), &format!("Add definition '{name}'"))?;
         self.selected = Some(elem);
         Ok(elem)
     }
@@ -620,21 +620,22 @@ impl DefinitionsPanel {
     fn draw_table(&mut self, e: &mut Editor) {
         let effects = self.effects(e);
         let Some(mut doc) = self.doc.take() else { return };
+        let columns = defs::columns(doc.xml());
         let flags = gui::TABLE_ROW_BG | gui::TABLE_BORDERS | gui::TABLE_SCROLL_Y | gui::TABLE_SCROLL_X | gui::TABLE_RESIZABLE;
-        if gui::begin_table("wd_table", COLUMNS.len() as i32, flags | gui::TABLE_SIZING_FIXED_FIT, gui::v2(0.0, 0.0)) {
+        if gui::begin_table("wd_table", columns.len() as i32, flags | gui::TABLE_SIZING_FIXED_FIT, gui::v2(0.0, 0.0)) {
             gui::table_setup_scroll_freeze(1, 1);
-            for c in &COLUMNS {
+            for c in columns {
                 let width = match c.kind {
                     ColumnKind::Name => 170.0,
                     ColumnKind::Type => 100.0,
-                    ColumnKind::Vfx => 210.0,
+                    ColumnKind::Vfx | ColumnKind::Text => 210.0,
                     ColumnKind::Int { .. } => 70.0,
                     ColumnKind::Float { .. } => 95.0,
                 };
                 gui::table_setup_column(c.label, gui::COLUMN_WIDTH_FIXED, width);
             }
 
-            let headers = COLUMNS.iter().map(|c| (c.label, header_tip(c))).collect::<Vec<_>>();
+            let headers = columns.iter().map(|c| (c.label, header_tip(c))).collect::<Vec<_>>();
             let headers = headers.iter().map(|(l, t)| (*l, t.as_str())).collect::<Vec<_>>();
             gui::table_headers_row_tips(&headers);
             for elem in defs::definitions(doc.xml()) {
@@ -645,7 +646,7 @@ impl DefinitionsPanel {
 
                 gui::push_id_int(elem as i32);
                 gui::table_next_row();
-                for (k, c) in COLUMNS.iter().enumerate() {
+                for (k, c) in columns.iter().enumerate() {
                     gui::table_set_column_index(k as i32);
                     gui::push_id(c.attr);
                     self.draw_cell(&mut doc, elem, &name, c, &effects);
@@ -707,7 +708,10 @@ impl DefinitionsPanel {
                     gui::drag_i64("##v", &mut v, 0.05);
                 });
                 self.track_gesture(doc);
-                v = v.clamp(lo, hi);
+                if v != before {
+                    v = v.clamp(lo, hi);
+                }
+
                 if v != before {
                     let g = self.gesture;
                     if let Err(err) = doc.set_named(elem, c.attr, &v.to_string(), g) {
@@ -719,13 +723,19 @@ impl DefinitionsPanel {
             ColumnKind::Float { lo, hi } => {
                 let mut v = raw.as_deref().map(parse_value).and_then(|v| v.f.first().copied()).unwrap_or(c.default);
                 let before = v;
+
+                // A value the file has beyond the range (Three Kingdoms' vegetation goes to 1.5) stays, and is dragged from where it is.
+                let hi = hi.filter(|&hi| v <= hi);
                 let speed = (v.abs() * 0.005).max(0.001);
                 dim_if(!present, || {
                     gui::set_next_item_width(-f32::MIN_POSITIVE);
                     gui::drag_float("##v", &mut v, speed, lo, hi.unwrap_or(f32::MAX), "%.6g");
                 });
                 self.track_gesture(doc);
-                v = v.max(lo).min(hi.unwrap_or(f32::MAX));
+                if v != before {
+                    v = v.max(lo).min(hi.unwrap_or(f32::MAX));
+                }
+
                 if v != before {
                     let g = self.gesture;
                     if let Err(err) = doc.set_named(elem, c.attr, &format!("{v}"), g) {
@@ -751,9 +761,19 @@ impl DefinitionsPanel {
                     }
                 }
             }
+
+            ColumnKind::Text => {
+                let mut v = raw.unwrap_or_default();
+                gui::set_next_item_width(-f32::MIN_POSITIVE);
+                let changed = gui::input_text("##v", None, &mut v, 128, 0);
+                self.track_gesture(doc);
+                if changed && let Err(err) = doc.set_named(elem, c.attr, &v, self.gesture) {
+                    self.message = err;
+                }
+            }
         }
 
-        if !present && !matches!(c.kind, ColumnKind::Name | ColumnKind::Vfx) && gui::is_item_hovered() {
+        if !present && !matches!(c.kind, ColumnKind::Name | ColumnKind::Vfx | ColumnKind::Text) && gui::is_item_hovered() {
             gui::set_tooltip(&format!("Not in the file: the engine takes {} (editing it adds @{}).", default_text(c), c.attr));
         }
     }

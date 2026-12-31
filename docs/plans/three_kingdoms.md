@@ -27,7 +27,7 @@ Each area is a pull request of its own, which shows its tool and fills in its ro
 | VFX tool | all 665 effects open, are edited (curves with their interpolations) and saved; the particles are not drawn, the handles and tooltips know Attila's names |
 | Tile tool | Opens existing battle tiles from the packs. Edits and exports heights, ground paint, rivers, buildings, props, decals and the tile entry. New tiles, variations, the generator, launching and automatic placement are unavailable. Edits to trees, prefabs, gameplay objects and campaign rivers are omitted. |
 | UI tool | opens, draws and edits the 611 `.twui.xml` layouts ([twui_xml.md](../formats/twui_xml.md)) and the 7 binary ones ([ui_three_kingdoms.md](../formats/ui_three_kingdoms.md)); not yet for `.twui.xml`: the export of one layout, UI XML and UI Fields |
-| Weather tool | hidden |
+| Weather tool | environments open, are edited and saved; what is not edited goes out byte for byte. The battle conditions pick from the game's weather database. Mixing two files, the sun, wind and focus handles and the weather definitions (with their sound) work as on Attila. Not yet: editing that database, the campaign's lighting files |
 | Audio tool | shown: all 86 banks (version 129) and the music read and edited, in the game's language or another it has; every sound played and exported; what uses an event. Not yet: animation sounds, voice actors, new events in `event_data.dat` (the game does not play them) |
 | Cinematic tool | hidden |
 

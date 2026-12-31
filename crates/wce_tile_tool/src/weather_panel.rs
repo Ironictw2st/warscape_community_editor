@@ -223,7 +223,14 @@ impl WeatherUi {
             return;
         }
 
-        let file = self.choice.file.clone();
+        let mut file = self.choice.file.clone();
+        if file.is_empty() && e.game().key == "three_kingdoms" {
+            // Nothing to pick: a Three Kingdoms tile gets the game's default environment, not the built-in light, which is Attila's.
+            e.game().default_environment.clone_into(&mut file);
+            let why = if self.env.is_some() { "no weather passes the tile's filters" } else { self.status.as_str() };
+            log::info(format!("the tile's weather: {file} (the game's default; {why})"));
+        }
+
         if let Err(m) = e.set_weather_preview(Some(&file).filter(|f| !f.is_empty()).map(String::as_str)) {
             e.status(&format!("the tile's weather: {m}"), true);
         }

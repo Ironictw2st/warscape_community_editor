@@ -166,6 +166,7 @@ One line per crate, by layer: what it owns, then its key files (relative to `cra
 - `wce_map_view` and `wce_launch` sit between domain and tools (map_view needs `wce_editor`; launch needs `wce_tile_editor`).
 - `wce_render` dev-depends on `wce_terrain_io` and `wce_weather` (examples only).
 - `wce_import` depends on `wce_formats`, `wce_vfs` and `wce_foundation` only; `wce_editor` depends on it.
+- `wce_unit_tool` depends on `wce_weather` for the weather pick (`variation_rules::matches`).
 - `wce_game_lists` depends on `wce_vfs` (its `db` module reads the tables and loc) and `wce_foundation` only; `wce_editor` depends on it.
 
 ## How the games work (reverse engineering) (`re/`)
@@ -210,6 +211,7 @@ One line per crate, by layer: what it owns, then its key files (relative to `cra
 - [campaign_borders.md](formats/campaign_borders.md) (13 KB): Campaign borders and trade routes (Attila, Rome 2)
 - [campaign_shroud.md](formats/campaign_shroud.md) (4 KB): Campaign shroud (Attila)
 - [compressed_map.md](formats/compressed_map.md) (2 KB): `.compressed_map` (Three Kingdoms)
+- [environment_three_kingdoms.md](formats/environment_three_kingdoms.md) (7 KB): Three Kingdoms' environments and weather pick
 - [fastbin_tile.md](formats/fastbin_tile.md) (5 KB): FASTBIN0 tile files
 - [image_encoders.md](formats/image_encoders.md) (3 KB): Image encoders: what reproduces the kit's bytes
 - [map_files.md](formats/map_files.md) (4 KB): Map files: the Terrain tool's model and formats

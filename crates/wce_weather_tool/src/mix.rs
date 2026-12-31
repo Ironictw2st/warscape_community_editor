@@ -1,7 +1,8 @@
 //! Mix the open .environment file with another one into a new file (docs/tools/weather.md): the game's cross-fade
 //! (`blend_environments`, verified: (b - a) * t + a on every number) previewed live in the viewport while the Mix section is open, then
 //! written as a file of the project's loose folder. The new file starts from the nearer of the two (its switches, texts and cloud layers,
-//! as the cross-fade takes them) with every number the mix's (`XmlFileDocument::write_numbers_of`).
+//! as the cross-fade takes them) with every number the mix's (`XmlFileDocument::write_numbers_of`). Two Three Kingdoms files are mixed as
+//! files (`three_kingdoms::mixed`), for the preview too.
 
 use wce_editor::editor::Editor;
 use wce_editor::{gui, icons, styled};
@@ -9,7 +10,10 @@ use wce_formats::xml_doc::XmlDoc;
 use wce_scene::environment::{EnvironmentParams, blend_environments, is_component_format, read_environment};
 use wce_scene::render_scene::DocumentId;
 use wce_vfs::normalize;
+use wce_weather::three_kingdoms;
 use wce_weather::xml_file_document::{Source, XmlFileDocument};
+
+use crate::visual::Visual;
 
 /// How many files the picker lists at once (the filter narrows them).
 const LISTED: usize = 300;
@@ -20,9 +24,9 @@ pub(crate) struct Mix {
     files: Vec<String>,
     filter: String,
 
-    /// The file mixed with (a path in the packs) and its parameters as the packs (or the project) have it.
+    /// The file mixed with (a path in the packs), as the packs (or the project) have it.
     pub(crate) other: String,
-    other_params: Option<(String, EnvironmentParams)>,
+    other_xml: Option<(String, XmlDoc)>,
 
     /// 0: the open file, 1: the other one.
     pub(crate) t: f32,
@@ -36,29 +40,42 @@ pub(crate) struct Mix {
 }
 
 impl Mix {
-    /// The other file's parameters, read when it changes; none for a format the renderer does not draw.
-    fn other_params(&mut self, e: &Editor) -> Option<EnvironmentParams> {
+    /// The other file, read when it changes.
+    fn other_xml(&mut self, e: &Editor) -> Option<&XmlDoc> {
         if self.other.is_empty() {
             return None;
         }
 
-        if self.other_params.as_ref().is_none_or(|(p, _)| *p != self.other) {
+        if self.other_xml.as_ref().is_none_or(|(p, _)| *p != self.other) {
             let bytes = e.vfs()?.read(&self.other).ok()?;
-            let doc = XmlDoc::parse(bytes).ok().filter(|d| !is_component_format(d))?;
-            let params = read_environment(&doc);
-            self.other_params = Some((self.other.clone(), params));
+            self.other_xml = Some((self.other.clone(), XmlDoc::parse(bytes).ok()?));
         }
 
-        self.other_params.as_ref().map(|(_, p)| p.clone())
+        self.other_xml.as_ref().map(|(_, x)| x)
     }
 
-    /// While mixing, the other file's parameters and the mix: what the viewport cross-fades to.
-    pub(crate) fn preview(&mut self, e: &Editor, doc: DocumentId) -> Option<(EnvironmentParams, f32)> {
+    /// While mixing, what the viewport cross-fades to and how far: the other file's parameters at the mix; of Three Kingdoms files, the
+    /// mixed file's in full.
+    pub(crate) fn preview(&mut self, e: &Editor, doc: DocumentId, visual: &Visual) -> Option<(EnvironmentParams, f32)> {
         if !self.on || doc == 0 {
             return None;
         }
 
-        Some((self.other_params(e)?, self.t))
+        let t = self.t;
+        let other = self.other_xml(e)?;
+        let open = e.docs.find_as::<XmlFileDocument>(doc)?;
+        // Warhammer III's format is not drawn, and so not mixed.
+        let three_kingdoms = open.is_three_kingdoms();
+        if open.is_component_format() || (!three_kingdoms && is_component_format(other)) {
+            return None;
+        }
+
+        let open = open.xml();
+        if three_kingdoms {
+            return Some((visual.read(&three_kingdoms::mixed(open, other, t).ok()?), 1.0));
+        }
+
+        Some((visual.read(other), t))
     }
 
     /// Sets the file to mix with (a path in the packs) and the mix, and shows it.
@@ -99,26 +116,33 @@ impl Mix {
             return Err(format!("{name} exists already (in the packs or the project): pick another name"));
         }
 
-        let b = self.other_params(e).ok_or("pick the file to mix with first")?;
-        let x = e.docs.find_as::<XmlFileDocument>(doc).ok_or("no environment file open")?;
-        let a = read_environment(x.xml());
-        let mix = blend_environments(&a, &b, self.t);
+        let t = self.t;
+        let other = self.other_xml(e).ok_or("pick the file to mix with first")?;
+        let open = e.docs.find_as::<XmlFileDocument>(doc).ok_or("no environment file open")?;
+        let three_kingdoms = open.is_three_kingdoms();
+        if open.is_component_format() || (!three_kingdoms && is_component_format(other)) {
+            return Err("files of this format are not mixed".to_owned());
+        }
 
-        // The nearer file is the template, as the cross-fade takes its switches and cloud layers.
-        let template = if self.t < 0.5 {
-            x.xml().save()
+        let open = open.xml();
+        let bytes = if three_kingdoms {
+            three_kingdoms::mixed(open, other, t)?.save()
         } else {
-            e.vfs().ok_or("the packs are not mounted")?.read(&self.other).map_err(|err| err.to_string())?
+            let mix = blend_environments(&read_environment(open), &read_environment(other), t);
+
+            // The nearer file is the template, as the cross-fade takes its switches and cloud layers.
+            let template = if t < 0.5 { open } else { other }.save();
+            let mut out = XmlFileDocument::new(Source::default(), template, std::path::PathBuf::new())?;
+            out.write_numbers_of(&mix)?;
+            out.xml().save()
         };
-        let mut out = XmlFileDocument::new(Source::default(), template, std::path::PathBuf::new())?;
-        out.write_numbers_of(&mix);
 
         let path = e.loose_path(&name);
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
         }
 
-        wce_foundation::files::write_replacing(&path, out.xml().save()).map_err(|err| format!("{}: {err}", path.display()))?;
+        wce_foundation::files::write_replacing(&path, bytes).map_err(|err| format!("{}: {err}", path.display()))?;
         e.loose_changed(&name);
         Ok(name)
     }
